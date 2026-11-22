@@ -42,6 +42,7 @@ class TaskSpec:
     title: str
     description: str
     files: list[str] = field(default_factory=list)
+    test_commands: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -58,6 +59,7 @@ class RepoConfig:
     restricted_paths: list[str] = field(default_factory=list)
     commands: dict[str, CommandSpec] = field(default_factory=dict)
     test_commands: list[str] = field(default_factory=list)
+    baseline_commands: list[str] = field(default_factory=list)   # must pass BEFORE the LLM is called
     tasks: list[TaskSpec] = field(default_factory=list)
     scan_todos: bool = True
     require_compliance_review: bool = False
@@ -115,7 +117,7 @@ DEFAULTS: dict[str, Any] = {
         "provider": "gemini", "model": "", "temperature": 0.2, "max_tokens": 4000, "timeout": 90,
         "api_key_env": "GEMINI_API_KEY", "base_url": "", "max_retries": 3,
         "daily_request_budget": 40, "max_requests_per_run": 3, "max_input_chars": 24000,
-        "allow_paid_models": False,
+        "allow_paid_models": False, "save_prompts": False,
     },
     "scheduler": {
         "enabled": False,
@@ -185,15 +187,26 @@ def _parse_repo(d: dict, idx: int) -> RepoConfig:
         cmds[cid] = CommandSpec(cid, argv, str(c.get("cwd", ".")), int(c.get("timeout", 300)),
                                 bool(c.get("modifies_files", False)))
     tests = list(d.get("test_commands") or [])
-    for t in tests:
-        if t not in cmds:
-            raise ConfigError(f"{where}: test_commands references unknown command '{t}'")
+    unknown = [t for t in tests + list(d.get("baseline_commands") or []) if t not in cmds]
+    if unknown:
+        raise ConfigError(f"{where}: test/baseline command references unknown command '{unknown[0]}'")
+    if d.get("baseline_commands") is not None:
+        baseline = list(d["baseline_commands"])
+    else:  # default: every test command that does not depend on the patch
+        baseline = [t for t in tests if "{changed_files}" not in cmds[t].argv]
+    for b in baseline:
+        if "{changed_files}" in cmds[b].argv:
+            raise ConfigError(f"{where}: baseline command '{b}' cannot use {{changed_files}}")
     tasks = []
     for t in d.get("tasks") or []:
         if not t.get("id") or not t.get("title"):
             raise ConfigError(f"{where}: every task needs 'id' and 'title'")
+        ttests = list(t.get("test_commands") or [])
+        for x in ttests:
+            if x not in cmds:
+                raise ConfigError(f"{where}: task '{t['id']}' references unknown command '{x}'")
         tasks.append(TaskSpec(str(t["id"]), str(t["title"]), str(t.get("description", "")),
-                              list(t.get("files") or [])))
+                              list(t.get("files") or []), ttests))
     return RepoConfig(
         name=name, path=str(d["path"] or ""), enabled=bool(d.get("enabled", False)),
         fork=str(d["fork"]), upstream=str(d["upstream"]),
@@ -202,7 +215,7 @@ def _parse_repo(d: dict, idx: int) -> RepoConfig:
         weight=max(1, int(d.get("weight", 1))),
         allowed_paths=list(d.get("allowed_paths") or []),
         restricted_paths=list(d.get("restricted_paths") or []),
-        commands=cmds, test_commands=tests, tasks=tasks,
+        commands=cmds, test_commands=tests, baseline_commands=baseline, tasks=tasks,
         scan_todos=bool(d.get("scan_todos", True)),
         require_compliance_review=bool(d.get("require_compliance_review", False)),
         compliance_review_done=bool(d.get("compliance_review_done", False)),

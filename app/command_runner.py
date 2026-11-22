@@ -48,20 +48,41 @@ def resolve_command(repo: RepoConfig, command_id: str) -> CommandSpec:
     return spec
 
 
-def run_command(repo: RepoConfig, repo_root: Path, command_id: str) -> CommandResult:
+def expand_argv(argv: list[str], changed_files: list[str] | None) -> list[str]:
+    """Replace the exact token {changed_files} with the (already policy-checked) changed paths."""
+    out: list[str] = []
+    for a in argv:
+        if a == "{changed_files}":
+            files = changed_files or []
+            if not files:
+                raise SecurityError("command needs {changed_files} but no files changed")
+            for f in files:
+                if f.startswith("-") or "\x00" in f:
+                    raise SecurityError(f"unsafe changed file name: {f!r}")
+            out.extend(files)
+        elif "{changed_files}" in a:
+            raise SecurityError("{changed_files} must be a standalone argument")
+        else:
+            out.append(a)
+    return out
+
+
+def run_command(repo: RepoConfig, repo_root: Path, command_id: str,
+                changed_files: list[str] | None = None) -> CommandResult:
     spec = resolve_command(repo, command_id)
+    argv = expand_argv(spec.argv, changed_files)
     cwd = Path(repo_root) if spec.cwd in (".", "") else resolve_inside(repo_root, spec.cwd.replace("\\", "/"))
-    exe = shutil.which(spec.argv[0], path=os.environ.get("PATH"))
+    exe = shutil.which(argv[0], path=os.environ.get("PATH"))
     if exe is None:
-        return CommandResult(command_id, spec.argv, 127, 0.0, f"executable not found: {spec.argv[0]}")
+        return CommandResult(command_id, argv, 127, 0.0, f"executable not found: {argv[0]}")
     start = time.monotonic()
     try:
-        proc = subprocess.run([exe, *spec.argv[1:]], cwd=cwd, env=scrubbed_env(), shell=False,
+        proc = subprocess.run([exe, *argv[1:]], cwd=cwd, env=scrubbed_env(), shell=False,
                               capture_output=True, text=True, timeout=spec.timeout, errors="replace")
         out = (proc.stdout or "") + (proc.stderr or "")
-        return CommandResult(command_id, spec.argv, proc.returncode, time.monotonic() - start,
+        return CommandResult(command_id, argv, proc.returncode, time.monotonic() - start,
                              out[-MAX_OUTPUT_CHARS:])
     except subprocess.TimeoutExpired as e:
         tail = ((e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""))
-        return CommandResult(command_id, spec.argv, 124, time.monotonic() - start,
+        return CommandResult(command_id, argv, 124, time.monotonic() - start,
                              "timed out\n" + tail[-MAX_OUTPUT_CHARS:], timed_out=True)

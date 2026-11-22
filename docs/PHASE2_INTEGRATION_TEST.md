@@ -1,0 +1,113 @@
+# Phase 2: controlled real-world integration test (AnythingLLM first)
+
+**Rules for this phase:** keep `scheduler.enabled: false`, keep `execution.mode: dry_run` (use `--mode assisted` only on the command line in step 6), keep `git.automatic_commit: false` and `git.automatic_push: false`. Enable exactly **one** repository (AnythingLLM). Stop at the first unexpected result.
+Run everything from the Repo Janitor folder with the virtualenv active. Replace `goutam-prusty` if your login differs.
+
+## 0. Confirm the install matches the reported tests
+```bash
+git pull && python -m pytest                       # expect: 176 passed (159 in the first release + 17 Phase 2 tests)
+python -m app.main --validate-config               # after you have created config/*.yaml (step 3)
+```
+
+## 1. Create and configure the five forks (you do this; Repo Janitor never creates or changes GitHub settings)
+1. For each upstream, open it on GitHub → **Fork** → owner = your account → keep the default repository name → tick **"Copy the default branch only"** → *Create fork*.
+   CLI alternative: `gh repo fork Mintplex-Labs/anything-llm --clone=false` (same for `infiniflow/ragflow`, `onyx-dot-app/onyx`, `langgenius/dify`, `open-webui/open-webui`).
+   Start with **only AnythingLLM**; fork the others later.
+2. Leave Actions as GitHub set it up on forks (workflows are disabled until you enable them; Repo Janitor never touches workflows).
+3. Create a **fine-grained personal access token** (GitHub → Settings → Developer settings → Fine-grained tokens): *Resource owner* = you, *Repository access* = **Only select repositories** → the forks only, *Permissions* = **Contents: Read and write** (Metadata: Read is added automatically) and nothing else; expiry ≤ 90 days. Store it in your OS credential manager through Git Credential Manager (Windows/macOS: bundled with Git; Linux: install GCM or use an SSH key restricted to your account). Do **not** put it in `.env` (only needed there for the optional `github.verify_fork_via_api`).
+4. Clone the fork and add the upstream remote:
+```bash
+git clone https://github.com/goutam-prusty/anything-llm.git ~/code/anything-llm
+cd ~/code/anything-llm
+git remote add upstream https://github.com/Mintplex-Labs/anything-llm.git
+git remote set-url --push upstream DISABLED          # belt and braces: nothing can push to upstream
+git remote -v                                         # origin = your fork, upstream = Mintplex-Labs
+git branch --show-current                             # must print: master  (AnythingLLM's default branch)
+git status                                            # must be clean
+```
+5. Install the prerequisites the project needs for its tests (details: `knowledge/projects/anythingllm/COMMANDS.md`), **once, by hand**:
+```bash
+nvm use                         # root .nvmrc (v24.22.2); server/.nvmrc says v18.18.0, see the note in COMMANDS.md
+yarn install --frozen-lockfile && (cd server && yarn install --frozen-lockfile) && (cd collector && yarn install --frozen-lockfile) && (cd frontend && yarn install --frozen-lockfile)
+yarn setup:envs && yarn prisma:setup          # creates ignored .env files and a local SQLite DB; Repo Janitor never runs this
+git status                                    # still clean (everything created is git-ignored)
+npx jest server/__tests__/utils/helpers       # must be green BEFORE the test (this becomes the baseline)
+```
+6. `cp config/settings.example.yaml config/settings.yaml`, `cp config/repositories.example.yaml config/repositories.yaml`, then in `repositories.yaml` set only the `anythingllm` entry: `path`, `fork: goutam-prusty/anything-llm`, `enabled: true`. Leave the other four `enabled: false`.
+
+## 2. Verify the knowledge base against the real clone
+```bash
+python -m app.main --verify-commands anythingllm
+```
+Expect `OK` for every command and allowed path. `WARN` for `embed/**` and `browser-extension/**` is normal (git submodules, empty unless initialised). Any `FAIL` means the knowledge base or config is wrong for your checkout: fix the config, do not proceed. Then spot-check by hand: `grep -rnE "TODO|FIXME" server/endpoints collector/utils` and compare with `knowledge/projects/anythingllm/TASK_PLAYBOOK.md`.
+
+## 3. Gemini connectivity with a strict budget
+Edit `config/settings.yaml` for this phase: `llm.model` = a model that is **free on your account** (check Google AI Studio's rate-limit/usage page), `daily_request_budget: 6`, `max_requests_per_run: 2`, `save_prompts: true`. Put the key in `.env` as `GEMINI_API_KEY=...`.
+```bash
+python -m app.main --check-llm      # exactly ONE request, <= 64 output tokens, no repository content
+python -m app.main --show-usage     # requests: 1
+```
+Pass: JSON reply `{"status": "ok"}` (or similar) and usage shows 1 request. If you see a quota/permission error, stop: do not switch to a paid model.
+
+## 4. Dry run on AnythingLLM
+The template already contains one verified, configured task (`test-to-non-negative-number`: a unit test for `server/utils/helpers/numbers.js`). It is allowed by AnythingLLM's ALLOWED_TASKS and touches only `server/__tests__/`.
+```bash
+python -m app.main --dry-run --repo anythingllm
+```
+Flow: validation → baseline (`jest_helpers`) → one LLM request → patch → `jest_related` + `lint_server` → the full diff is printed → working tree restored. Record: modified paths, `+/-` line counts, test results, `result:` line.
+Review the diff yourself against this checklist: only `server/__tests__/utils/helpers/numbers.test.js`; ≤ 50 lines; no change to `numbers.js`; assertions match the real behaviour of the helper (read it); no secrets; no comment-only/whitespace changes.
+The LLM may legitimately answer *skip*, or propose something that fails validation: that is a valid outcome, record it.
+
+## 5. Assisted run, commit and push to your fork only
+```bash
+python -m app.main --confirm-push anythingllm            # shows fork, upstream, identity; type: yes
+python -m app.main --run-once --repo anythingllm --mode assisted    # read the diff, type: yes to approve
+```
+Verify (all must hold):
+```bash
+git branch --show-current                          # master again, tree clean
+git branch --list 'repo-janitor/*'                 # the local automation branch
+git ls-remote origin                               # master hash UNCHANGED vs before; plus refs/heads/repo-janitor/<date>-<slug>
+git ls-remote upstream | head -3                   # (read-only) nothing of yours appears
+git log -1 --format='%an <%ae> | %cn | %B' repo-janitor/<branch>   # Repo Janitor Bot + "Automated-by: repo-janitor"
+git diff --stat master repo-janitor/<branch>       # only the expected file
+```
+On GitHub: your fork → Branches → the new branch exists; the default branch has no new commit; there is no pull request. If you want to discard the test, delete the branch yourself (`git push origin --delete repo-janitor/<branch>` is a manual action; the agent never deletes branches).
+
+## 6. Emergency stop, budget limits, restart recovery (no scheduler, no autonomous mode)
+```bash
+python -m app.main --stop && python -m app.main --status        # emergency stop: ACTIVE
+python -m app.main --dry-run --repo anythingllm                  # result: stopped, and --show-usage shows NO new request
+python -m app.main --resume
+# Budget: set llm.daily_request_budget to the current "requests" value from --show-usage, then:
+python -m app.main --check-llm                                   # error: daily request budget reached  (no request sent)
+```
+Restart recovery without starting the scheduler (uses a simulated clock and a throw-away state dir: copy your `settings.yaml` to `config/phase2_probe.yaml` and change `paths.state_dir` to `state_probe`):
+```bash
+for s in plan restart_same_day late_wake weekend_off after_window; do python scripts/phase2_scheduler_probe.py config/phase2_probe.yaml $s; done
+```
+Expected: `plan` records a next run inside the window; `restart_same_day` runs the due slot once and plans ~90-165 minutes later; `late_wake` runs; `weekend_off` and `after_window` do not run and plan for the next Monday window.
+
+## 7. Exposure audit
+```bash
+python -m app.main --audit-exposure        # expect: PASS: nothing exposed  (exit code 0)
+ls logs/prompts && less logs/prompts/<latest>.txt    # read EXACTLY what was sent to Gemini
+grep -c "$GEMINI_API_KEY" logs/*.log logs/*.jsonl logs/prompts/* state/state.json   # every count must be 0 (Linux/macOS)
+```
+In the saved prompt, confirm: only the 5 global rule files and 3 AnythingLLM knowledge files, the task, the command IDs, and the 2 source files listed in `logs/llm_audit.jsonl` (`files_sent`). Turn `save_prompts` back to `false` afterwards (prompts contain project text, not secrets, but keep logs small).
+
+## Pass/fail summary
+| # | Check | Pass criterion |
+|---|---|---|
+| 1 | tests | 176 passed |
+| 2 | forks | origin = your fork, upstream push disabled, clean tree |
+| 3 | verify-commands | no FAIL |
+| 4 | check-llm | 1 request, valid reply |
+| 5 | dry run | diff within limits, tests green, tree restored |
+| 6 | assisted push | branch only on your fork, default branch hash unchanged |
+| 7 | stop/budget/restart | stopped = 0 requests; budget refuses locally; probe as expected |
+| 8 | audit | PASS and manual prompt review OK |
+Only after all rows pass should you consider a longer assisted period for AnythingLLM. Enabling autonomous mode and the scheduler is a separate, later decision.
+
+## Stop conditions (stop and investigate, do not retry blindly)
+`security_stop` outcome, `--audit-exposure` finding, a diff outside `server/__tests__/`, any push to a ref other than `refs/heads/repo-janitor/*`, quota or permission errors from Gemini.

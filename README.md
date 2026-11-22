@@ -124,6 +124,9 @@ python -m app.main --run-once --mode autonomous # needs git.automatic_commit/pus
 python -m app.main --start-scheduler      # foreground loop; needs scheduler.enabled: true
 python -m app.main --stop                 # emergency stop      --resume to clear
 python -m app.main --summary | --show-logs | --show-usage
+python -m app.main --verify-commands ragflow   # commands/scripts/path globs vs the real clone
+python -m app.main --check-llm                 # one tiny real LLM request
+python -m app.main --audit-exposure            # secrets / sensitive files in logs and LLM requests
 ```
 
 Recommended rollout: (1) several dry runs per repo and read the diffs, (2) assisted mode, (3) `--confirm-push`, (4) autonomous only after you trust it. Autonomous mode additionally needs `git.automatic_commit: true` and `git.automatic_push: true`; otherwise changes are discarded or stay local.
@@ -133,6 +136,9 @@ Recommended rollout: (1) several dry runs per repo and read the diffs, (2) assis
 
 ### Logging
 `logs/repo_janitor.log` (rotating, secrets redacted) and `logs/runs.jsonl` (one record per run: repository, task, model, token usage, files, diff stats, tests, commit hash, push status, errors).
+
+## Integration testing (Phase 2)
+`docs/PHASE2_INTEGRATION_TEST.md` is the step-by-step procedure for the first real-world test (forks, verification, Gemini ping, dry run, assisted push, stop/budget/restart checks, exposure audit). `docs/PHASE2_REPORT.md` records what was verified in the development sandbox and what still needs your machine. Helper commands: `--verify-commands <repo>`, `--check-llm`, `--audit-exposure`; helper script: `scripts/phase2_scheduler_probe.py`.
 
 ## Cost considerations
 Each task uses 1-3 LLM requests (default caps: 3 per run, 40 per day, `max_tasks_per_day: 3`). With a free tier this costs nothing; when the quota is exhausted the run stops and waits. `allow_paid_models` must stay `false`; Repo Janitor has no code to switch models.

@@ -1,7 +1,7 @@
 # Test Report
 
 Executed on Linux, Python 3.13.18, git 2.43.0, with `python -m pytest` (pinned `pytest==9.1.1`).
-**Result: 159 passed, 0 failed** (also re-run inside a freshly created venv produced by `scripts/setup_linux.sh`).
+**Result: 176 passed, 0 failed** (the first release's 159 tests were also re-run in a freshly created venv produced by `scripts/setup_linux.sh`; Phase 2 added 17). Real-clone rehearsal results are in `docs/PHASE2_REPORT.md`.
 
 All tests run against a throw-away dummy repository: a bare "fork" repo plus a working clone whose `origin` URL reads
 `https://github.com/me/dummy.git` while an `insteadOf` rule redirects the transport to the local bare repo. No real GitHub
@@ -18,6 +18,7 @@ repository, network service or real LLM was used; LLM replies are mocked (`FakeL
 | `test_runner.py` | 29 | dry run changes nothing, TODO task + minimal context, skip paths, assisted approve/decline, first-push confirmation, autonomous commit+push, failing tests roll back, dirty tree/wrong branch block, restricted/oversized/too-many-files/comment-only/secret proposals rejected, secret file never sent, invalid JSON cooldown, stray files from tests, daily limit, emergency stop, security failure trips stop, overlapping run refused, stale lock recovery, state survives restart, licence-review gate, secrets absent from logs |
 | `test_scheduler.py` | 11 | Mon-Fri, 8 h window, per-day deterministic start, outside-window refusal, weekend skipping, interval+jitter bounds, roll to next day, first run shortly after open, tick behaviour, restart recovery (kept plan / weekend off / late wake), stop exits loop, disabled scheduler |
 | `test_llm_client.py` | 7 | config errors, usage counting, per-run and daily budgets (persisted), rate limit retries without model switch, hard quota stop, transient retry, secret/oversize prompt refused before any request |
+| `test_phase2.py` | 17 | baseline gate (blocks before any LLM request, cleans leftovers, defaults), `{changed_files}` expansion and refusals, task-specific tests, LLM request audit (+ saved prompts), exposure audit (clean and planted-secret cases), `--check-llm` (one small request, no retry, budget), command/path verification |
 | `test_cli.py` | 6 | validate/list, status/stop/resume/usage, dry run + summary, typed confirmation for first push, invalid config exit code, `.env` loader |
 
 ## Bugs found and fixed during testing

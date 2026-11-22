@@ -36,3 +36,12 @@ Only commands read in the sources are listed. Anything not in this table is NOT 
 - Install command for a lint-only or test-only run without full `yarn setup`: CI uses `yarn install --frozen-lockfile` per package (run-tests.yaml, lint.yaml) but this is not in contributor docs; treat as not-allowed-by-default (network).
 - Running a single test file: not documented in sources read.
 - Docker build command (PR template says to verify Docker build; the command was not read).
+
+
+## Verified against a real clone (2026-11-22) - read before enabling
+- Node: root `.nvmrc` = v24.22.2, `server/.nvmrc` = v18.18.0 (they differ; use the root version for tests unless CI says otherwise).
+- `yarn test` (`jest`) **fails with "Cannot find module" unless dependencies are installed in root AND `server/`** (and collector/frontend for their tests). With only root + server installed and no Prisma client, a full run gave 1110 passed / 63 failed: the failures need Prisma/DB.
+- The full passing baseline needs what CI does: `yarn setup:envs` (creates `.env` files, gitignored) and `yarn prisma:setup` (generate + `migrate dev` + seed: creates a local SQLite DB). These modify local files and are **not** allowlisted; the human runs them once.
+- Single files work after installs: `npx jest server/__tests__/utils/helpers/<name>.test.js`. Related tests for changed files: `npx jest --findRelatedTests <files>` (used with Repo Janitor's `{changed_files}`).
+- `yarn lint:check` in `server/` (`eslint .`) took about 20 s and passed on the clean tree; `frontend` script is `eslint src`; `yarn translations:verify` exists at root.
+- Repo Janitor now runs a **baseline** (commands that must pass before any LLM call). Use a baseline that is green on your machine, e.g. `npx jest server/__tests__/utils/helpers` once Prisma is set up.

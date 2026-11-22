@@ -37,3 +37,6 @@ Notes: Only apply write-modes to files inside VERIFIED_COMMUNITY_PATH_GLOBS; `pr
 ## UNVERIFIED
 - Whether `bun run test` needs extra setup locally (CI used `bun run test -- --ci ...`).
 - Exact `types:check` invocation outside the package script (script defined in web/package.json; it uses `next typegen`, left out of the allowlist).
+
+## Verified against a real clone (2026-11-22, `main` @ 2582a29)
+`backend/lint/check_import_boundaries.py` exists. `documentation/developers/api_reference/openapi.json` (listed as restricted elsewhere) does not exist in this checkout; the restriction is harmless but stale. `uv run pytest -x backend/tests/unit` was **not executed** (dependency install and runtime not tried).

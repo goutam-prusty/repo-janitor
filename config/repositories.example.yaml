@@ -17,8 +17,10 @@ repositories:
     default_branch: main
     knowledge_dir: ragflow
     weight: 1
-    allowed_paths: ["docs/**", "web/src/utils/**", "web/src/**/__tests__/**", "sdk/python/ragflow_sdk/**", "sdk/python/test/**"]
-    restricted_paths: ["internal/**", "cmd/**", "conf/**", "deps/**", "docker/**", "api/db/**", "rag/**"]
+    # Verified against a real clone (2026-11-22): the backend is now Go under internal/ and cmd/ (restricted);
+    # the Python api/ rag/ deepdoc/ trees no longer exist; sdk/python and test/ are legacy and restricted.
+    allowed_paths: ["docs/**", "web/src/utils/**", "web/src/**/__tests__/**"]
+    restricted_paths: ["internal/**", "cmd/**", "conf/**", "deps/**", "docker/**", "sdk/python/**", "test/**", "tools/**", "scripts/**"]
     commands:
       web_lint:        {argv: [npm, run, lint], cwd: web, timeout: 300}
       web_format_check: {argv: [npm, run, "format:check"], cwd: web, timeout: 300}
@@ -37,14 +39,25 @@ repositories:
     weight: 1
     allowed_paths: ["server/__tests__/**", "server/utils/helpers/**", "server/endpoints/**", "collector/utils/**", "frontend/src/utils/**"]
     restricted_paths: ["server/prisma/**", "server/utils/vectorDbProviders/**", "server/utils/http/**", "server/models/systemSettings.js", "docker/**", "cloud-deployments/**", "embed/**", "browser-extension/**"]
+    # Verified against a real clone (see knowledge/projects/anythingllm/COMMANDS.md). Prerequisites, done by YOU once:
+    #   yarn install in root, server/, collector/, frontend/; then `yarn setup:envs && yarn prisma:setup`.
     commands:
       lint_server:     {argv: [yarn, "lint:check"], cwd: server, timeout: 300}
       lint_frontend:   {argv: [yarn, "lint:check"], cwd: frontend, timeout: 300}
-      lint_collector:  {argv: [yarn, "lint:check"], cwd: collector, timeout: 300}
       translations_verify: {argv: [yarn, "translations:verify"], cwd: ".", timeout: 120}
-      jest:            {argv: [yarn, test], cwd: ".", timeout: 600}
-    test_commands: [lint_server, jest]
-    tasks: []
+      jest_related:    {argv: [npx, jest, --findRelatedTests, "{changed_files}"], cwd: ".", timeout: 300}
+      jest_helpers:    {argv: [npx, jest, server/__tests__/utils/helpers], cwd: ".", timeout: 600}
+    baseline_commands: [jest_helpers]         # must pass BEFORE any LLM request is made
+    test_commands: [jest_related, lint_server]
+    tasks:
+      - id: test-to-non-negative-number       # verified: helper exists, is used in production code, has no test
+        title: Add a unit test for the toNonNegativeNumber helper
+        description: >
+          server/utils/helpers/numbers.js exports toNonNegativeNumber, which coerces provider-reported usage values to a
+          finite non-negative number, but has no unit test. Add server/__tests__/utils/helpers/numbers.test.js covering
+          valid numbers, numeric strings, null/undefined, negative, NaN and Infinity values. Do not change numbers.js.
+        files: [server/utils/helpers/numbers.js, server/__tests__/utils/helpers/reasoningEffort.test.js]
+        test_commands: [jest_related, lint_server]
 
   - name: onyx
     path: ""

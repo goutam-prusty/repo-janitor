@@ -49,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--validate-config", action="store_true", help="validate settings, repositories and knowledge")
     g.add_argument("--list-repositories", action="store_true", help="list repositories and their safety status")
     g.add_argument("--show-usage", action="store_true", help="LLM requests/tokens today")
+    g.add_argument("--check-llm", action="store_true", help="ONE tiny real LLM request (no repo content) to verify connectivity")
+    g.add_argument("--audit-exposure", action="store_true", help="scan logs/state/LLM audit for secrets and sensitive files")
+    g.add_argument("--verify-commands", metavar="REPO", help="check a repo's commands, scripts and path globs against its real clone")
     g.add_argument("--confirm-push", metavar="REPO", help="one-time confirmation of fork and identity before first push")
     g.add_argument("--update-knowledge", nargs=3, metavar=("PROJECT", "FILE", "SOURCE"),
                    help="human-only: replace a knowledge file with the contents of SOURCE")
@@ -194,6 +197,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.confirm_push:
             return cmd_confirm_push(settings, args.confirm_push)
+        if args.check_llm:
+            from .diagnostics import check_llm
+            print(json.dumps(check_llm(settings), indent=2))
+            return 0
+        if args.audit_exposure:
+            from .diagnostics import audit_exposure
+            findings, info = audit_exposure(settings)
+            print(json.dumps(info))
+            for f in findings:
+                print(f"EXPOSURE  {f.where}: {f.problem}")
+            print("PASS: nothing exposed" if not findings else f"FAIL: {len(findings)} finding(s)")
+            return 1 if findings else 0
+        if args.verify_commands:
+            from .diagnostics import verify_commands
+            repo = next((r for r in settings.repositories if r.name == args.verify_commands), None)
+            if repo is None:
+                print(f"unknown repository: {args.verify_commands}")
+                return 2
+            rows = verify_commands(repo, settings)
+            for status, subject, detail in rows:
+                print(f"{status:5} {subject}\n      {detail}")
+            return 1 if any(r[0] == "FAIL" for r in rows) else 0
         if args.update_knowledge:
             project, fname, src = args.update_knowledge
             p = update_knowledge_file(settings.knowledge_dir, project, fname, Path(src).read_text(encoding="utf-8"))

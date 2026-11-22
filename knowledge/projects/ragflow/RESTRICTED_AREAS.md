@@ -25,3 +25,8 @@ Agents must not modify these without explicit human approval. Evidence for the r
 - Do not run integration, e2e or docker compose flows by default (see COMMANDS.md).
 - Do not rewrite history of someone else's PR without keeping the original author (AGENTS.md).
 - Do not touch dependency versions to "fix" vulnerabilities without a human decision.
+
+## Verified against a real clone (2026-11-22, `main` @ d6fd68a)
+- Root contains `internal/` (3,673 files, 3,346 of them Go; subtrees include ingestion, service, agent, entity, deepdoc, harness, parser, engine, binding, dao), `cmd/` (8 files), `conf/`, `deps/`, `docker/`, `sdk/python/` (22 files), `test/` (159 files), `tools/`, `web/` (2,108 files), `docs/`.
+- `api/`, `rag/` and `deepdoc/` as top-level directories do **not** exist any more: the Python backend was removed. `internal/**`, `cmd/**`, `sdk/python/**`, `test/**`, `tools/**` and `scripts/**` are restricted for Repo Janitor.
+- Safe candidate areas that exist: `docs/**`, `web/src/utils/**` (45 files, with an `__tests__` folder) and `web/src/**/__tests__/**` (jest/TSX tests exist). Web scripts verified in `web/package.json`: `lint` (`oxlint src`), `format:check` (`oxfmt --check src`), `type-check` (`tsc --noEmit`), `test` (`jest --no-cache --coverage`; writes coverage output, so it is not part of the default baseline).

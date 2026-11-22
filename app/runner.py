@@ -1,6 +1,7 @@
 """One maintenance run: validate -> select -> propose -> validate -> apply -> test -> commit -> push."""
 from __future__ import annotations
 
+import json
 import re
 import time
 from datetime import date
@@ -178,8 +179,15 @@ class Runner:
 
         if self.llm is None:
             raise JanitorError("no LLM client available (check llm settings and API key)")
+        base = self._baseline(repo, root)
+        rec["baseline"] = base
+        if any(b["returncode"] != 0 for b in base):
+            rec.update(outcome="blocked", problems=["baseline tests fail before any change; fix the local environment "
+                                                    "(no LLM request was made)"])
+            return rec
         max_in = int(s.get("llm", "max_input_chars"))
         prompt = build_prompt(task, repo, know.prompt_text(max_in // 2), ctx)
+        self._audit_request(repo, task, prompt, [p for p, _ in ctx])
         self._bump_daily()
         result = self.llm.complete(SYSTEM_PROMPT, prompt)
         rec["llm"] = {"provider": s.get("llm", "provider"), "model": s.get("llm", "model"),
@@ -201,6 +209,38 @@ class Runner:
             rec.update(outcome="rejected", problems=problems)
             return rec
         return self._apply_and_finish(mode, repo, root, git, task, proposal, restricted, rec)
+
+    def _baseline(self, repo: RepoConfig, root: Path) -> list[dict]:
+        out = []
+        for cid in repo.baseline_commands:
+            r = run_command(repo, root, cid)
+            out.append({"id": cid, "returncode": r.returncode, "duration_s": round(r.duration_s, 1),
+                        **({"output_tail": r.output_tail[-1200:]} if not r.ok else {})})
+            if not r.ok:
+                break
+        git = GitManager(root)
+        extras = self._stray_changes(git, [])
+        if extras:  # the tree was clean before; remove whatever the baseline run left behind
+            self._cleanup_extras(root, git, extras)
+        return out
+
+    def _audit_request(self, repo: RepoConfig, task: Task, prompt: str, files: list[str]) -> None:
+        """Record exactly what is about to leave the machine (metadata always, full text only if enabled)."""
+        import hashlib
+        from datetime import datetime
+        entry = {"repository": repo.name, "task": task.id, "files_sent": files, "prompt_chars": len(prompt),
+                 "system_chars": len(SYSTEM_PROMPT), "sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+                 "secret_scan": "clean" if not scan_text(SYSTEM_PROMPT + prompt) else "FINDINGS"}
+        if self.s.get("llm", "save_prompts"):
+            d = self.s.log_dir / "prompts"
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / f"{datetime.now():%Y%m%d-%H%M%S}-{repo.name}.txt"
+            f.write_text(f"### SYSTEM\n{SYSTEM_PROMPT}\n\n### USER\n{prompt}", encoding="utf-8")
+            entry["saved_to"] = f.name
+        audit = self.s.log_dir / "llm_audit.jsonl"
+        audit.parent.mkdir(parents=True, exist_ok=True)
+        with open(audit, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"timestamp": datetime.now().isoformat(timespec="seconds"), **entry}) + "\n")
 
     # ---- apply / test / commit ----------------------------------------
     def _apply_and_finish(self, mode, repo, root, git, task, proposal, restricted, rec) -> dict:
@@ -230,10 +270,12 @@ class Runner:
                 rec.update(outcome="rejected", problems=problems)
                 return rec
 
-            ids = proposal.tests_to_run or repo.test_commands
+            task_cfg = next((t for t in repo.tasks if t.id == task.id), None)
+            ids = (task_cfg.test_commands if task_cfg and task_cfg.test_commands else None) \
+                or proposal.tests_to_run or repo.test_commands
             tests = []
             for cid in ids:
-                r = run_command(repo, root, cid)
+                r = run_command(repo, root, cid, changed_files=files)
                 tests.append({"id": cid, "returncode": r.returncode, "duration_s": round(r.duration_s, 1),
                               "timed_out": r.timed_out})
                 if not r.ok:

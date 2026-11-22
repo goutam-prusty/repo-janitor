@@ -34,3 +34,7 @@ Unit test every bug fix/feature, test error cases, tests must exercise the actua
 - Coverage thresholds: none seen in jest.config.cjs.
 - Which tests need network or services; contents of most test files were not read.
 - Whether collector tests run under root jest successfully without collector deps (CI installs them).
+
+
+## Verified against a real clone (2026-11-22)
+See the matching section in COMMANDS.md: dependencies must be installed in root and server; Prisma setup is needed for a fully green suite; single-file and `--findRelatedTests` runs work. The `submodules` `embed/` and `browser-extension/` are empty in a plain clone. `server/utils/` contains AiProviders, EmbeddingEngines, EmbeddingRerankers, vectorDbProviders-related code, agents, MCP, EncryptionManager, PasswordRecovery and others (listing verified). The Prisma datasource provider could not be confirmed from the schema's generator block; SQLite is inferred from the setup scripts only.
