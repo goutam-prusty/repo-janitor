@@ -1,0 +1,107 @@
+# Copy to config/repositories.yaml. Exactly the repositories listed here (max 5) can ever be touched.
+# Replace YOUR_GITHUB_USERNAME with your account and set `path` to your local clone of each FORK.
+# Every repository starts disabled. Enable one only after: clone is done, `origin` = your fork,
+# `upstream` = the canonical project, and `--validate-config` passes.
+#
+# commands: the only things the agent may run. Each is an argv list (no shell). The LLM chooses
+# command IDs, never command text. All commands below were verified in knowledge/projects/*/COMMANDS.md
+# from upstream docs/config; confirm them against your checkout before enabling.
+
+repositories:
+
+  - name: ragflow
+    path: ""                                  # e.g. /home/you/code/ragflow
+    enabled: false
+    fork: YOUR_GITHUB_USERNAME/ragflow
+    upstream: infiniflow/ragflow
+    default_branch: main
+    knowledge_dir: ragflow
+    weight: 1
+    allowed_paths: ["docs/**", "web/src/utils/**", "web/src/**/__tests__/**", "sdk/python/ragflow_sdk/**", "sdk/python/test/**"]
+    restricted_paths: ["internal/**", "cmd/**", "conf/**", "deps/**", "docker/**", "api/db/**", "rag/**"]
+    commands:
+      web_lint:        {argv: [npm, run, lint], cwd: web, timeout: 300}
+      web_format_check: {argv: [npm, run, "format:check"], cwd: web, timeout: 300}
+      web_type_check:  {argv: [npm, run, type-check], cwd: web, timeout: 600}
+      web_test:        {argv: [npm, run, test], cwd: web, timeout: 600, modifies_files: true}
+    test_commands: [web_lint, web_type_check]
+    tasks: []
+
+  - name: anythingllm
+    path: ""
+    enabled: false
+    fork: YOUR_GITHUB_USERNAME/anything-llm
+    upstream: Mintplex-Labs/anything-llm
+    default_branch: master                    # this project's default branch is master, not main
+    knowledge_dir: anythingllm
+    weight: 1
+    allowed_paths: ["server/__tests__/**", "server/utils/helpers/**", "server/endpoints/**", "collector/utils/**", "frontend/src/utils/**"]
+    restricted_paths: ["server/prisma/**", "server/utils/vectorDbProviders/**", "server/utils/http/**", "server/models/systemSettings.js", "docker/**", "cloud-deployments/**", "embed/**", "browser-extension/**"]
+    commands:
+      lint_server:     {argv: [yarn, "lint:check"], cwd: server, timeout: 300}
+      lint_frontend:   {argv: [yarn, "lint:check"], cwd: frontend, timeout: 300}
+      lint_collector:  {argv: [yarn, "lint:check"], cwd: collector, timeout: 300}
+      translations_verify: {argv: [yarn, "translations:verify"], cwd: ".", timeout: 120}
+      jest:            {argv: [yarn, test], cwd: ".", timeout: 600}
+    test_commands: [lint_server, jest]
+    tasks: []
+
+  - name: onyx
+    path: ""
+    enabled: false
+    fork: YOUR_GITHUB_USERNAME/onyx
+    upstream: onyx-dot-app/onyx
+    default_branch: main
+    knowledge_dir: onyx
+    weight: 1
+    # Community Edition paths only (see knowledge/projects/onyx/RESTRICTED_AREAS.md). Never add ee paths.
+    allowed_paths: ["backend/onyx/connectors/**", "backend/tests/unit/**", "documentation/**"]
+    restricted_paths: ["**/ee/**", "backend/ee/**", "web/src/ee/**", "web/src/app/ee/**", "backend/tests/unit/ee/**",
+                       "backend/onyx/auth/**", "backend/onyx/db/**", "backend/alembic/**", "backend/alembic_tenants/**"]
+    commands:
+      unit_tests:      {argv: [uv, run, pytest, -x, backend/tests/unit], cwd: ".", timeout: 900}
+      import_boundaries: {argv: [python3, backend/lint/check_import_boundaries.py], cwd: ".", timeout: 120}
+    test_commands: [unit_tests, import_boundaries]
+    tasks: []
+
+  - name: dify
+    path: ""
+    enabled: false                            # keep disabled until you complete the licence review
+    require_compliance_review: true           # custom Dify licence (see knowledge/projects/dify/PROJECT_OVERVIEW.md)
+    compliance_review_done: false
+    fork: YOUR_GITHUB_USERNAME/dify
+    upstream: langgenius/dify
+    default_branch: main
+    knowledge_dir: dify
+    weight: 1
+    allowed_paths: ["api/tests/unit_tests/**", "docs/**"]
+    restricted_paths: ["web/**", "docker/**", "api/migrations/**", "api/core/**"]
+    commands:
+      ruff_check:      {argv: [make, check], cwd: ".", timeout: 300}
+    test_commands: [ruff_check]
+    tasks: []
+
+  - name: open-webui
+    path: ""
+    enabled: false                            # keep disabled until you complete the licence/branding review
+    require_compliance_review: true           # Open WebUI licence requires preserving branding
+    compliance_review_done: false
+    fork: YOUR_GITHUB_USERNAME/open-webui
+    upstream: open-webui/open-webui
+    default_branch: main
+    knowledge_dir: open_webui
+    weight: 1
+    allowed_paths: ["docs/**"]
+    restricted_paths: ["static/**", "src/lib/components/layout/**", "backend/open_webui/env.py"]
+    commands:
+      ruff_format_check: {argv: [ruff, format, --check, ".", --exclude, .venv, --exclude, venv], cwd: ".", timeout: 120}
+      ruff_check:      {argv: [ruff, check, "--select=F", "--ignore=F401,F403,F405,F541,F811,F841", "."], cwd: ".", timeout: 120}
+    test_commands: [ruff_format_check, ruff_check]
+    tasks: []
+
+# Example of an explicitly configured task (the preferred task source):
+#    tasks:
+#      - id: docs-fix-launch-snippet
+#        title: Correct the outdated command in the launch-from-source doc
+#        description: The snippet in docs/develop/launch_ragflow_from_source.md disagrees with AGENTS.md. Fix only that snippet.
+#        files: [docs/develop/launch_ragflow_from_source.md]

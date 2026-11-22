@@ -1,0 +1,65 @@
+# Copy to config/settings.yaml. No secrets here: API keys and tokens live in environment variables / .env.
+application:
+  name: repo-janitor
+  timezone: Asia/Kolkata
+
+paths:                      # relative paths are resolved against the Repo Janitor folder
+  state_dir: state
+  log_dir: logs
+  knowledge_dir: knowledge
+
+llm:
+  provider: gemini          # gemini | openai_compatible
+  model: ""                 # REQUIRED: pick a model that is free on your account (check Google AI Studio's rate-limit page)
+  api_key_env: GEMINI_API_KEY
+  base_url: ""              # only for openai_compatible, e.g. https://api.groq.com/openai/v1
+  temperature: 0.2
+  max_tokens: 4000
+  timeout: 90
+  max_retries: 3
+  daily_request_budget: 40  # hard cap on requests per day (retries count)
+  max_requests_per_run: 3
+  max_input_chars: 24000    # prompts larger than this are refused, not truncated silently
+  allow_paid_models: false  # must stay false; Repo Janitor never switches models on its own
+
+scheduler:
+  enabled: false
+  working_days: [monday, tuesday, wednesday, thursday, friday]
+  window_start: "10:00"               # earliest start of the daily window (local time zone above)
+  window_start_jitter_minutes: 30     # random extra delay before the window opens (seeded per day)
+  daily_window_hours: 8
+  minimum_interval_minutes: 90
+  maximum_interval_minutes: 150
+  jitter_minutes: 15                  # extra random 0..N minutes added to each interval
+
+execution:
+  mode: dry_run             # dry_run | assisted | autonomous
+  max_tasks_per_day: 3      # tasks that reached the LLM; runs with nothing to do do not count
+  max_files_per_task: 3
+  max_changed_lines: 50
+  max_context_files: 4
+  max_file_chars: 12000
+
+git:
+  automatic_commit: false   # autonomous mode only
+  automatic_push: false     # autonomous mode only; also needs: --confirm-push <repo> once
+  verify_remote: true       # cannot be disabled
+  forbid_force_push: true   # cannot be disabled
+  remote_name: origin       # must be YOUR fork
+  upstream_remote_name: upstream
+  branch_prefix: "repo-janitor/"    # pushes go to new branches under this prefix, never to the default branch
+  automation_name: "Repo Janitor Bot"
+  automation_email: "repo-janitor@users.noreply.github.com"
+  human_name: ""            # optional: used only for changes you approved in assisted mode ...
+  human_email: ""
+  use_human_identity_when_approved: false   # ... and only if this is true
+
+github:
+  token_env: GITHUB_TOKEN   # optional, read-only fork verification; git itself uses your credential manager
+  verify_fork_via_api: false
+
+security:                   # these five must stay true; the config loader refuses to start otherwise
+  repository_allowlist_only: true
+  reject_dirty_worktrees: true
+  scan_secrets: true
+  forbid_workflow_changes: true

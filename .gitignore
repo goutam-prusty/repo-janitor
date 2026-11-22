@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+config/settings.yaml
+config/repositories.yaml
+state/
+logs/*
+!logs/.gitkeep
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.DS_Store
