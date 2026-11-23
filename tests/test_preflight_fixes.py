@@ -258,3 +258,47 @@ def test_push_failure_is_an_error_and_keeps_the_local_commit(env):
 def test_probe_prints_usage_instead_of_a_traceback(args, code):
     p = subprocess.run([sys.executable, str(ROOT / "scripts" / "phase2_scheduler_probe.py"), *args], capture_output=True, text=True)
     assert p.returncode == code and "Usage:" in p.stdout and "Traceback" not in p.stderr
+
+
+# ---- AnythingLLM SQLConnectors glob (verified location in a clone at 472b1e3) --------------------------------
+SQL_DIR = "server/utils/agents/aibitat/plugins/sql-agent/SQLConnectors"
+
+
+@pytest.mark.parametrize("rel", [f"{SQL_DIR}/{f}" for f in ("MSSQL.js", "MySQL.js", "Postgresql.js", "index.js", "utils.js")])
+def test_sql_connector_files_are_rejected_for_edit_and_read(rel):
+    repo, restricted, know = _anything_cfg()
+    for globs in (repo.restricted_paths, list(know.restricted_globs)):   # BOTH sources must independently block it
+        with pytest.raises(SecurityError, match="restricted area"):
+            check_editable(rel, ["**"], list(globs))
+    with pytest.raises(SecurityError):
+        check_editable(rel, repo.allowed_paths, restricted)
+    with pytest.raises(SecurityError):
+        check_readable(rel, repo.allowed_paths, restricted, repo.readable_paths)
+
+
+def test_sql_connector_glob_is_narrow_and_old_pattern_is_gone():
+    repo, _, know = _anything_cfg()
+    for globs in (repo.restricted_paths, list(know.restricted_globs)):
+        assert f"{SQL_DIR}/**" in globs and "server/utils/SQLConnectors/**" not in globs
+        assert "**/SQLConnectors/**" not in globs                        # not broadened to the test directory
+        assert "server/utils/agents/**" in globs and "server/utils/MCP/**" in globs   # nothing removed
+
+
+def test_sql_connector_test_dir_stays_allowed_and_sources_stay_read_only():
+    repo, restricted, _ = _anything_cfg()
+    check_editable("server/__tests__/utils/SQLConnectors/connectionParser.test.js", repo.allowed_paths, restricted)
+    check_editable("server/__tests__/utils/helpers/numbers.test.js", repo.allowed_paths, restricted)
+    with pytest.raises(SecurityError):                                   # source files stay non-editable
+        check_editable("server/utils/helpers/numbers.js", repo.allowed_paths, restricted)
+    check_readable("server/utils/helpers/numbers.js", repo.allowed_paths, restricted, repo.readable_paths)
+
+
+def test_template_restricted_globs_all_match_real_paths():
+    """Every `server/` glob in the AnythingLLM template/knowledge block matches a file of the verified server/collector tree
+    (a path listing only, no contents), so a wrong path like the old SQLConnectors one cannot go unnoticed again."""
+    tree = ROOT / "tests" / "data" / "anythingllm_tree_472b1e3.txt"
+    files = tree.read_text().split()
+    repo, _, know = _anything_cfg()
+    from app.paths import matches_any
+    empty = {g for g in list(repo.restricted_paths) + list(know.restricted_globs) if g.startswith("server/") and not any(matches_any(f, [g]) for f in files)}
+    assert empty <= {"server/storage/**"}, empty     # storage/ is created at runtime, not tracked

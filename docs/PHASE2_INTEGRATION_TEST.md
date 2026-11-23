@@ -9,7 +9,7 @@ Run everything from the Repo Janitor folder with the virtualenv active. Replace 
 
 ## 0. Confirm the install matches the reported tests
 ```bash
-git pull && python -m pytest                       # expect: 212 passed (159 first release + 17 Phase 2 + 36 preflight-fix tests)
+git pull && python -m pytest                       # expect: 220 passed (159 first release + 17 Phase 2 + 44 preflight-fix tests)
 python -m app.main --validate-config               # after you have created config/*.yaml (section 1, item 6)
 ```
 
@@ -43,7 +43,7 @@ npx jest server/__tests__/utils/helpers       # must be green BEFORE the test (t
 ```bash
 python -m app.main --verify-commands anythingllm
 ```
-Expect `OK` for every command and allowed path. `WARN` for `embed/**` and `browser-extension/**` is normal (git submodules, empty unless initialised). Any `FAIL` means the knowledge base or config is wrong for your checkout: fix the config, do not proceed. Then spot-check by hand: `grep -rnE "TODO|FIXME" server/endpoints collector/utils` (PowerShell: `Select-String -Path server/endpoints/*,collector/utils/* -Pattern 'TODO|FIXME' -Recurse`) and compare with `knowledge/projects/anythingllm/TASK_PLAYBOOK.md`.
+Expect `OK` for every command and allowed path. Expected: exactly two `WARN` rows, `restricted_paths embed/**` and `restricted_paths browser-extension/**` (git submodules, empty unless initialised); this was computed against a clone at 472b1e3 using the same glob logic, not run through the command itself. Any other `WARN` means your checkout differs from the verified tree: read it before continuing. Any `FAIL` means the knowledge base or config is wrong for your checkout: fix the config, do not proceed. Then spot-check by hand: `grep -rnE "TODO|FIXME" server/endpoints collector/utils` (PowerShell: `Select-String -Path server/endpoints/*,collector/utils/* -Pattern 'TODO|FIXME' -Recurse`) and compare with `knowledge/projects/anythingllm/TASK_PLAYBOOK.md`.
 
 ## 3. Gemini connectivity with a strict budget
 Edit `config/settings.yaml` for this phase: `llm.model` = a model that is **free on your account** (check Google AI Studio's rate-limit/usage page), `daily_request_budget: 6`, `max_requests_per_run: 2`, `save_prompts: true`. Put the key in `.env` as `GEMINI_API_KEY=...`.
@@ -123,7 +123,7 @@ In the saved prompt, confirm: only the 5 global rule files and 3 AnythingLLM kno
 ## Pass/fail summary
 | # | Check | Pass criterion |
 |---|---|---|
-| 1 | tests | 212 passed |
+| 1 | tests | 220 passed |
 | 2 | forks | origin = your fork, effective push URL = your fork, no `url.*` rewrites, upstream push disabled, clean tree, snapshot saved |
 | 3 | verify-commands | no FAIL |
 | 4 | check-llm | 1 request, valid reply |

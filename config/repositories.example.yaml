@@ -47,7 +47,7 @@ repositories:
                        "server/models/passwordRecovery.js", "server/models/apiKeys.js", "server/models/browserExtensionApiKey.js",
                        "server/endpoints/admin.js", "server/endpoints/invite.js", "server/endpoints/system.js", "server/endpoints/browserExtension.js",
                        "server/endpoints/embed*", "server/endpoints/embed/**", "server/utils/helpers/updateENV.js", "server/utils/middleware/**", "server/utils/agents/**",
-                       "server/utils/MCP/**", "server/utils/SQLConnectors/**", "docker/**", "cloud-deployments/**", "embed/**", "browser-extension/**"]
+                       "server/utils/MCP/**", "server/utils/agents/aibitat/plugins/sql-agent/SQLConnectors/**", "docker/**", "cloud-deployments/**", "embed/**", "browser-extension/**"]
     # Verified against a real clone (see knowledge/projects/anythingllm/COMMANDS.md). Prerequisites, done by YOU once:
     #   yarn install in root, server/, collector/, frontend/; then `yarn setup:envs && yarn prisma:setup`.
     commands:

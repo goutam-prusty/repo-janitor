@@ -21,7 +21,7 @@ Classification here is a conservative policy for this janitor. Where the upstrea
 | Browser-extension submodule: `browser-extension/` | https://raw.githubusercontent.com/Mintplex-Labs/anything-llm/master/.gitmodules (separate repo anythingllm-extension) | Separate repo; also `server/endpoints/browserExtension.js` |
 | Embed submodule: `embed/` | .gitmodules (separate repo anythingllm-embed, branch main) | Separate repo; also `server/endpoints/embed*` |
 | Docker / cloud deployment / CI release workflows: `docker/`, `cloud-deployments/`, `.github/workflows/build-and-push-image*.yaml` | root listing and workflows listing | Release and publishing impact (janitor policy) |
-| Agents / MCP execution: `server/utils/agents`, `server/utils/MCP`, `SQLConnectors` | listing (see ARCHITECTURE UNVERIFIED) | Executes external tools/DB queries (janitor policy) |
+| Agents / MCP execution: `server/utils/agents`, `server/utils/MCP`, `server/utils/agents/aibitat/plugins/sql-agent/SQLConnectors` | verified in a clone at 472b1e3: `git ls-files` shows 5 files there (no `server/utils/SQLConnectors` exists; `server/__tests__/utils/SQLConnectors/` is a test directory and stays allowed) | | Executes external tools/DB queries (janitor policy) |
 
 ## Operational cautions
 - Do not run `yarn prisma:reset` or `prisma:migrate` casually (root package.json: https://raw.githubusercontent.com/Mintplex-Labs/anything-llm/master/package.json).
@@ -40,7 +40,7 @@ server/utils/http/**
 server/utils/middleware/**
 server/utils/agents/**
 server/utils/MCP/**
-server/utils/SQLConnectors/**
+server/utils/agents/aibitat/plugins/sql-agent/SQLConnectors/**
 server/utils/helpers/updateENV.js
 server/models/systemSettings.js
 server/models/user.js

@@ -19,8 +19,8 @@ Files such as admin.js, chat.js, document.js, system.js, workspaces.js, workspac
 ### models (https://api.github.com/repos/Mintplex-Labs/anything-llm/contents/server/models)
 35 files, e.g. user.js, workspace.js, workspaceChats.js, documents.js, vectors.js, systemSettings.js, apiKeys.js, invite.js, temporaryAuthToken.js, passwordRecovery.js, modelRouter.js, memory.js, scheduledJob.js, embedConfig.js.
 
-### utils (names from a 16-dir listing; see UNVERIFIED)
-AiProviders, MCP, SQLConnectors, TextSplitter, TextToSpeech, agentFlows, agents, boot, chats, files, helpers, http, middleware, safeJSONStringify, telegramBot, vectorDbProviders (https://api.github.com/repos/Mintplex-Labs/anything-llm/contents/server/__tests__/utils?ref=master).
+### utils
+CORRECTION: an earlier version listed names taken from `server/__tests__/utils` (the test tree), which wrongly included `SQLConnectors` as a `server/utils` directory. Directory listing of `server/utils` in a clone at 472b1e3: AiProviders, BackgroundWorkers, DocumentManager, EmbeddingEngines, EmbeddingRerankers, EmbeddingWorkerManager.js, EncryptionManager, ImageGenerators, MCP, PasswordRecovery, PushNotifications, SpeechToText, TextSplitter, TextToSpeech, agentFlows, agents, boot, browserExtension, chats, collectorApi, comKey, database, files, helpers, http, logger, memories, middleware, prisma, router, telegramBot, telemetry, themePalettes, userLocale.js, vectorDbProviders, vectorStore. The SQL connectors live in `server/utils/agents/aibitat/plugins/sql-agent/SQLConnectors/`.
 `utils/helpers` contains: index.js, updateENV.js, tiktoken.js, customModels.js, chat/, admin/, modelPricing/, reasoningEffort.js, etc. (https://api.github.com/repos/Mintplex-Labs/anything-llm/contents/server/utils/helpers).
 
 ## Provider selection by env var (https://raw.githubusercontent.com/Mintplex-Labs/anything-llm/master/server/utils/helpers/index.js)
