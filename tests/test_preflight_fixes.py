@@ -20,10 +20,20 @@ SECRETS = {"GEMINI_API_KEY": "AIza" + "S" * 35, "GITHUB_TOKEN": "ghp_" + "T" * 3
 
 
 def _hook(env, name, body):
+    """Install a git hook portably. Git runs hooks with a POSIX sh (on Windows: Git for Windows' bundled sh), so the script
+    must use LF line endings (CRLF makes `exit 0\r` / file names carry a stray CR) and must never embed a native Windows
+    path (in sh, the backslashes of C:\\Users\\... are escape characters and the redirect lands in a mangled file name).
+    Hooks therefore write to a path RELATIVE to the working directory (git runs them from the work-tree root)."""
     h = env.work / ".git" / "hooks" / name
-    h.write_text("#!/bin/sh\n" + body)
+    h.write_bytes(("#!/bin/sh\n" + body).replace("\r\n", "\n").encode("utf-8"))
     h.chmod(h.stat().st_mode | stat.S_IEXEC)
     return h
+
+
+def _env_dumping_hook(env, name):
+    """A hook that records that it ran plus its whole environment, in .git/hooks/<name>.out (relative path, see _hook)."""
+    _hook(env, name, f"{{ echo HOOK_RAN; env; }} > .git/hooks/{name}.out\nexit 0\n")
+    return env.work / ".git" / "hooks" / f"{name}.out"
 
 
 def _assisted(env):
@@ -184,18 +194,19 @@ def test_git_env_has_no_secrets(monkeypatch):
     assert not set(SECRETS) & set(e) and e["SSH_AUTH_SOCK"] == "/tmp/agent.sock" and "PATH" in e
 
 
-def test_S3_commit_and_push_hooks_do_not_see_secrets(env, monkeypatch, tmp_path):
+def test_S3_commit_and_push_hooks_do_not_see_secrets(env, monkeypatch):
     for k, v in SECRETS.items():
         monkeypatch.setenv(k, v)
-    out = tmp_path / "hook_env.txt"
-    for name in ("pre-commit", "pre-push"):
-        _hook(env, name, f"env >> {out}\nexit 0\n")
+    outs = {name: _env_dumping_hook(env, name) for name in ("pre-commit", "pre-push")}
     rec = _assisted(env)
     assert rec["outcome"] == "committed and pushed", rec
-    seen = out.read_text()
-    assert "PATH=" in seen
-    for k, v in SECRETS.items():
-        assert k not in seen and v not in seen
+    for name, out in outs.items():
+        # Positive control first: the hook must really have run, otherwise "no secrets seen" proves nothing.
+        assert out.exists(), f"{name} hook did not run or could not write {out}"
+        seen = out.read_text(errors="replace")
+        assert seen.startswith("HOOK_RAN") and "PATH=" in seen, (name, seen[:200])
+        for k, v in SECRETS.items():
+            assert k not in seen and v not in seen, f"{name} hook saw {k}"
 
 
 # ---- M3 / S4: failure handling ------------------------------------------------------------------------
@@ -243,7 +254,7 @@ def test_existing_branch_is_reported_and_never_touched(env):
 
 def test_push_failure_is_an_error_and_keeps_the_local_commit(env):
     hook = env.bare / "hooks" / "pre-receive"
-    hook.write_text("#!/bin/sh\necho rejected >&2\nexit 1\n")
+    hook.write_bytes(b"#!/bin/sh\necho rejected >&2\nexit 1\n")      # LF only, see _hook
     hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
     rec = _assisted(env)
     assert rec["outcome"] == "error" and "push failed" in rec["error"] and rec.get("commit")

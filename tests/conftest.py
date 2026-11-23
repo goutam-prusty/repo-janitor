@@ -124,3 +124,16 @@ def good_proposal(**over):
     }
     p.update(over)
     return p
+
+
+@pytest.fixture(autouse=True)
+def _close_janitor_log_handlers():
+    """app.main.setup_logging() attaches a StreamHandler bound to pytest's *captured* stderr plus a file handler.
+    Left attached they outlive the test: pytest closes the capture stream at shutdown and logging then reports
+    'ValueError: I/O operation on closed file', and on Windows an open log file blocks tmp-dir cleanup."""
+    yield
+    import logging
+    lg = logging.getLogger("repo_janitor")
+    for h in list(lg.handlers):
+        lg.removeHandler(h)
+        h.close()
