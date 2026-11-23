@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 from datetime import date
 from pathlib import Path
@@ -45,7 +46,7 @@ def build_context(repo: RepoConfig, root: Path, task: Task, restricted: list[str
     ctx: list[tuple[str, str]] = []
     for rel in task.files[:max_files]:
         rel = rel.replace("\\", "/")
-        check_readable(rel, repo.allowed_paths, restricted)
+        check_readable(rel, repo.allowed_paths, restricted, repo.readable_paths)
         p = resolve_inside(root, rel)
         if not p.is_file():
             continue
@@ -75,6 +76,7 @@ class Runner:
         self.s, self.state, self.history, self.llm = settings, state, history, llm
         self.approve = approve or (lambda diff, info: False)
         self.echo = echo
+        self._mode = "dry_run"
         self.log = get_logger()
 
     # ---- bookkeeping -------------------------------------------------
@@ -84,9 +86,26 @@ class Runner:
         return rec
 
     def _mark_task(self, repo: str, task_id: str, outcome: str) -> None:
+        """Record a task outcome. A dry run never consumes a task: a *successful* dry run is not recorded at all, and a
+        failed dry run is kept in a separate map that only later dry runs consult, so it can never block an assisted
+        or autonomous run of the same task."""
         st = self.state.load()
-        st.setdefault("tasks", {}).setdefault(repo, {})[task_id] = {"ts": time.time(), "outcome": outcome}
+        if self._mode == "dry_run":
+            if outcome == "dry_run":
+                return
+            bucket = st.setdefault("dry_run_tasks", {})
+        else:
+            bucket = st.setdefault("tasks", {})
+        bucket.setdefault(repo, {})[task_id] = {"ts": time.time(), "outcome": outcome}
         self.state.save(st)
+
+    def _task_history(self, repo: str, mode: str) -> dict:
+        st = self.state.load()
+        history = dict(st.get("tasks", {}).get(repo, {}))
+        if mode == "dry_run":      # dry runs also avoid repeating a proposal that just failed validation
+            for tid, rec in st.get("dry_run_tasks", {}).get(repo, {}).items():
+                history.setdefault(tid, rec)
+        return history
 
     def daily_count(self) -> int:
         d = self.state.load().get("daily", {})
@@ -108,6 +127,7 @@ class Runner:
     # ---- main entry --------------------------------------------------
     def run_once(self, mode: str | None = None, only_repo: str | None = None) -> dict:
         mode = mode or self.s.mode
+        self._mode = mode
         rec: dict = {"mode": mode, "outcome": "started"}
         try:
             self.state.check_stop()
@@ -158,7 +178,7 @@ class Runner:
                                                     "(licence review pending); set compliance_review_done after review"])
             return rec
         restricted = list(repo.restricted_paths) + list(know.restricted_globs)   # config AND knowledge base
-        history = self.state.load().get("tasks", {}).get(repo.name, {})
+        history = self._task_history(repo.name, mode)
         task = select_task(repo, git, history, list(know.restricted_globs))
         if task is None:
             rec["outcome"] = "skipped: no valid task"
@@ -377,10 +397,18 @@ class Runner:
             ident = Identity(g["human_name"], g["human_email"])
         branch = f"{g['branch_prefix']}{date.today():%Y%m%d}-{_slug(proposal.commit_message.split(':', 1)[-1])}"
         original = git.current_branch()
-        git.create_branch(branch)
         try:
-            git.stage(applied.files)
-            sha = git.commit(proposal.commit_message, ident, trailer="Automated-by: repo-janitor")
+            git.create_branch(branch)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+            raise JanitorError(f"could not create branch {branch}: {_git_error(e)}") from None
+        try:
+            try:
+                git.stage(applied.files)
+                sha = git.commit(proposal.commit_message, ident, trailer="Automated-by: repo-janitor")
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                self._abandon_branch(git, original, branch)
+                raise JanitorError(f"commit failed (hook, signing or git error); nothing was committed or pushed, "
+                                   f"branch {branch} removed: {_git_error(e)}") from None
             rec.update(commit=sha, branch=branch, author=f"{ident.name} <{ident.email}>")
             want_push = (mode == "assisted" and approved_by_human) or (mode == "autonomous" and g["automatic_push"])
             if not want_push:
@@ -389,10 +417,34 @@ class Runner:
                 rec.update(outcome="committed locally", push="blocked: first push to this fork has not been confirmed "
                                                               "(run: python -m app.main --confirm-push " + repo.name + ")")
             else:
-                rec.update(push=git.push_branch(branch, repo.fork, repo.upstream, g["branch_prefix"],
-                                                repo.default_branch, g["remote_name"], g["upstream_remote_name"]),
-                           outcome="committed and pushed")
+                try:
+                    rec.update(push=git.push_branch(branch, repo.fork, repo.upstream, g["branch_prefix"],
+                                                    repo.default_branch, g["remote_name"], g["upstream_remote_name"]),
+                               outcome="committed and pushed")
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                    raise JanitorError(f"push failed: {_git_error(e)}; the commit is kept locally on {branch}") from None
             self._mark_task(repo.name, task.id, "committed")
         finally:
-            git.checkout(original)
+            try:
+                if git.current_branch() != original and original:
+                    git.checkout(original)
+            except Exception:
+                pass
         return rec
+
+    @staticmethod
+    def _abandon_branch(git: GitManager, original: str, branch: str) -> None:
+        """Undo only what this run created: go back to the original branch and delete the empty branch (safe -d, never -D)."""
+        git.run("reset", "--quiet", check=False)
+        if original:
+            git.run("checkout", "--quiet", original, check=False)
+        if git.current_branch() == original:
+            git.run("branch", "-d", "--", branch, check=False)
+
+
+def _git_error(e: BaseException) -> str:
+    """Short, single-line description of a failed git call; run-history redaction removes any secret values."""
+    if isinstance(e, subprocess.CalledProcessError):
+        detail = (e.stderr or e.stdout or "").strip().splitlines()
+        return f"git {' '.join(map(str, e.cmd[1:3]))} exited {e.returncode}: {' | '.join(detail[-3:])[:300]}"
+    return f"{type(e).__name__}: {str(e)[:200]}"

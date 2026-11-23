@@ -84,7 +84,7 @@ def audit_exposure(settings: Settings) -> tuple[list[Finding], dict]:
             for fp in e.get("files_sent", []):
                 if is_sensitive_filename(fp):
                     findings.append(Finding(str(audit_file), f"sensitive file sent to LLM: {fp}"))
-                if repo and not matches_any(fp, repo.allowed_paths):
+                if repo and not matches_any(fp, list(repo.allowed_paths) + list(repo.readable_paths)):
                     findings.append(Finding(str(audit_file), f"file outside allowed_paths sent to LLM: {fp}"))
                 if repo and matches_any(fp, repo.restricted_paths):
                     findings.append(Finding(str(audit_file), f"restricted file sent to LLM: {fp}"))

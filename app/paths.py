@@ -97,8 +97,12 @@ def check_editable(rel: str, allowed: list[str], restricted: list[str]) -> None:
         raise SecurityError(f"{rel}: path is not inside the repository's allowed_paths")
 
 
-def check_readable(rel: str, allowed: list[str], restricted: list[str]) -> None:
-    """Context files follow the same policy as edits, minus nothing: we never send restricted code."""
+def check_readable(rel: str, allowed: list[str], restricted: list[str], readable: list[str] | tuple[str, ...] = ()) -> None:
+    """Context files: everything editable, plus the repository's read-only `readable_paths`.
+    Permanently restricted, sensitive and restricted paths are never sent to the LLM, whatever readable_paths says."""
+    if readable and matches_any(rel, list(readable)):
+        check_editable(rel, ["**"], restricted)      # same deny rules, but the allow-list is the readable globs
+        return
     check_editable(rel, allowed, restricted)
 
 

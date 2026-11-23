@@ -129,7 +129,7 @@ python -m app.main --check-llm                 # one tiny real LLM request
 python -m app.main --audit-exposure            # secrets / sensitive files in logs and LLM requests
 ```
 
-Recommended rollout: (1) several dry runs per repo and read the diffs, (2) assisted mode, (3) `--confirm-push`, (4) autonomous only after you trust it. Autonomous mode additionally needs `git.automatic_commit: true` and `git.automatic_push: true`; otherwise changes are discarded or stay local.
+Recommended rollout: (1) several dry runs per repo and read the diffs, (2) assisted mode, (3) `--confirm-push`, (4) autonomous only after you trust it. A dry run never consumes a task, so you can repeat it and then run assisted mode on the same task. Assisted mode commits and pushes after your explicit approval (the first push per fork also needs `--confirm-push`) even when `git.automatic_push` is `false`; that setting only governs autonomous mode. Autonomous mode additionally needs `git.automatic_commit: true` and `git.automatic_push: true`; otherwise changes are discarded or stay local.
 
 ### Scheduling
 `scheduler` settings: working days, `window_start` + random `window_start_jitter_minutes`, `daily_window_hours`, `minimum/maximum_interval_minutes` plus `jitter_minutes`. `--start-scheduler` runs in the foreground (use `tmux`, a systemd user service, launchd, or Task Scheduler "at logon" to keep it alive). It stores its plan in `state/state.json`, so after a reboot it resumes sensibly; while the computer is off nothing runs. Randomness spreads work through the day; it does not hide that the changes are automated.

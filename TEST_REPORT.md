@@ -1,7 +1,7 @@
 # Test Report
 
 Executed on Linux, Python 3.13.18, git 2.43.0, with `python -m pytest` (pinned `pytest==9.1.1`).
-**Result: 176 passed, 0 failed** (the first release's 159 tests were also re-run in a freshly created venv produced by `scripts/setup_linux.sh`; Phase 2 added 17). Real-clone rehearsal results are in `docs/PHASE2_REPORT.md`.
+**Result: 212 passed, 0 failed, 0 skipped** (176 at Phase 2 plus 36 preflight-fix regression tests; the first release's 159 tests were also re-run in a venv produced by `scripts/setup_linux.sh`). Real-clone rehearsal results are in `docs/PHASE2_REPORT.md`.
 
 All tests run against a throw-away dummy repository: a bare "fork" repo plus a working clone whose `origin` URL reads
 `https://github.com/me/dummy.git` while an `insteadOf` rule redirects the transport to the local bare repo. No real GitHub

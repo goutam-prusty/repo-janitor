@@ -37,8 +37,17 @@ repositories:
     default_branch: master                    # this project's default branch is master, not main
     knowledge_dir: anythingllm
     weight: 1
-    allowed_paths: ["server/__tests__/**", "server/utils/helpers/**", "server/endpoints/**", "collector/utils/**", "frontend/src/utils/**"]
-    restricted_paths: ["server/prisma/**", "server/utils/vectorDbProviders/**", "server/utils/http/**", "server/models/systemSettings.js", "docker/**", "cloud-deployments/**", "embed/**", "browser-extension/**"]
+    # Phase 2 scope: the agent may WRITE only under server/__tests__/. Source files it needs to read are listed in
+    # readable_paths (read-only context, never editable). Widen allowed_paths only after Phase 2 succeeds.
+    allowed_paths: ["server/__tests__/**"]
+    readable_paths: ["server/utils/helpers/numbers.js"]
+    scan_todos: false                         # TODO markers are feature requests here; only the configured task may run
+    restricted_paths: ["server/prisma/**", "server/utils/vectorDbProviders/**", "server/utils/http/**", "server/models/systemSettings.js",
+                       "server/models/user.js", "server/models/invite.js", "server/models/workspaceUsers.js", "server/models/temporaryAuthToken.js",
+                       "server/models/passwordRecovery.js", "server/models/apiKeys.js", "server/models/browserExtensionApiKey.js",
+                       "server/endpoints/admin.js", "server/endpoints/invite.js", "server/endpoints/system.js", "server/endpoints/browserExtension.js",
+                       "server/endpoints/embed*", "server/endpoints/embed/**", "server/utils/helpers/updateENV.js", "server/utils/middleware/**", "server/utils/agents/**",
+                       "server/utils/MCP/**", "server/utils/SQLConnectors/**", "docker/**", "cloud-deployments/**", "embed/**", "browser-extension/**"]
     # Verified against a real clone (see knowledge/projects/anythingllm/COMMANDS.md). Prerequisites, done by YOU once:
     #   yarn install in root, server/, collector/, frontend/; then `yarn setup:envs && yarn prisma:setup`.
     commands:

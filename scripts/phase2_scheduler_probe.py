@@ -16,6 +16,10 @@ from app.config import load_settings  # noqa: E402
 from app.scheduler import Scheduler, day_window, in_window  # noqa: E402
 from app.state import State  # noqa: E402
 
+STEPS = ("plan", "restart_same_day", "late_wake", "weekend_off", "after_window")
+if len(sys.argv) != 3 or sys.argv[2] not in STEPS:
+    print(__doc__)
+    sys.exit(0 if len(sys.argv) == 1 or sys.argv[1] in ("-h", "--help") else 2)
 cfg, step = Path(sys.argv[1]), sys.argv[2]
 s = load_settings(cfg)
 tz = ZoneInfo(s.get("application", "timezone", default="UTC"))

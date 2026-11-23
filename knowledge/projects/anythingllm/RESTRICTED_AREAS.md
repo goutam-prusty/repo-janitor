@@ -30,3 +30,36 @@ Classification here is a conservative policy for this janitor. Where the upstrea
 ## UNVERIFIED
 - Contents of `SECURITY.md` (not read).
 - Whether additional paths (e.g. `extras/`, `collector/extensions`) have special restrictions.
+
+## RESTRICTED_PATH_GLOBS
+Machine-readable: enforced by code (Repo Janitor refuses to read, send, or edit any matching file, whatever the repository config allows).
+```
+server/prisma/**
+server/utils/vectorDbProviders/**
+server/utils/http/**
+server/utils/middleware/**
+server/utils/agents/**
+server/utils/MCP/**
+server/utils/SQLConnectors/**
+server/utils/helpers/updateENV.js
+server/models/systemSettings.js
+server/models/user.js
+server/models/invite.js
+server/models/workspaceUsers.js
+server/models/temporaryAuthToken.js
+server/models/passwordRecovery.js
+server/models/apiKeys.js
+server/models/browserExtensionApiKey.js
+server/endpoints/admin.js
+server/endpoints/invite.js
+server/endpoints/system.js
+server/endpoints/browserExtension.js
+server/endpoints/embed*
+server/endpoints/embed/**
+docker/**
+cloud-deployments/**
+embed/**
+browser-extension/**
+**/.env*
+server/storage/**
+```

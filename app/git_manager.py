@@ -13,6 +13,17 @@ _GH_URL = re.compile(
     r"^(?:https://(?:[^@/\s]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
     r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<name>[A-Za-z0-9_.-]+?)(?:\.git)?/?$"
 )
+# Git (and therefore every hook it starts) gets an ALLOW-LIST environment: nothing else is inherited, so API keys and
+# tokens in the agent's environment never reach hooks, credential helpers' children or signing programs.
+# The second group is plumbing that real credential helpers / ssh / proxies need to push; none of it is a secret
+# the agent itself holds.
+_GIT_ENV_KEYS = ("PATH", "HOME", "USERPROFILE", "LANG", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT",
+                 "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "XDG_DATA_HOME",
+                 "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS",
+                 "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "GCM_CREDENTIAL_STORE", "GCM_INTERACTIVE",
+                 "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "no_proxy",
+                 "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                 "GIT_CONFIG_NOSYSTEM")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$")
 
 
@@ -30,13 +41,18 @@ class Identity:
 
 
 class GitManager:
+    # TEST-ONLY hook, empty in production and never read from config or the environment. A test may put the exact
+    # local path of its throw-away bare repository here so that its `insteadOf` redirect to that path is tolerated.
+    # Anything not listed (including every github.com URL that is not the configured fork) is still refused.
+    TEST_ONLY_EFFECTIVE_URL_ALLOWLIST: tuple[str, ...] = ()
+
     def __init__(self, repo_root: Path, timeout: int = 120):
         self.root = Path(repo_root)
         self.timeout = timeout
 
     # ---- plumbing -----------------------------------------------------
     def _env(self) -> dict[str, str]:
-        env = dict(os.environ)  # git itself needs the user's credential helper / ssh agent
+        env = {k: os.environ[k] for k in _GIT_ENV_KEYS if k in os.environ}
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["LC_ALL"] = "C"
         return env
@@ -84,6 +100,11 @@ class GitManager:
         vals = [v for v in p.stdout.splitlines() if v]
         return vals[0] if vals else None
 
+    def effective_push_url(self, remote: str) -> str | None:
+        """The URL git will REALLY push to: `pushurl` and every url.*.insteadOf / pushInsteadOf rewrite applied."""
+        p = self.run("remote", "get-url", "--push", remote, check=False)
+        return p.stdout.strip() or None
+
     def remotes(self) -> list[str]:
         return self.run("remote").stdout.split()
 
@@ -126,6 +147,18 @@ class GitManager:
             po, pn = parse_github_url(push_url)
             if f"{po}/{pn}".lower() != fork.lower():
                 raise SecurityError(f"pushurl is {po}/{pn}, expected {fork}")
+        eff = self.effective_push_url(remote)
+        if not eff:
+            raise SecurityError(f"cannot determine the effective push URL of '{remote}'")
+        if eff not in self.TEST_ONLY_EFFECTIVE_URL_ALLOWLIST:
+            try:
+                eo, en = parse_github_url(eff)
+            except SecurityError:
+                raise SecurityError(f"effective push URL of '{remote}' is not a github.com URL (URL rewriting such as "
+                                    f"url.*.insteadOf is active): {eff!r}") from None
+            if f"{eo}/{en}".lower() != fork.lower():
+                raise SecurityError(f"effective push URL of '{remote}' is {eo}/{en}, expected {fork}; "
+                                    f"a url.*.insteadOf/pushInsteadOf rule is rewriting it")
         if upstream_remote in self.remotes():
             uurl = self.raw_remote_url(upstream_remote)
             if uurl:
@@ -137,6 +170,8 @@ class GitManager:
     def create_branch(self, name: str) -> None:
         if not BRANCH_RE.match(name) or ".." in name or name.endswith((".", ".lock", "/")):
             raise SecurityError(f"unsafe branch name: {name!r}")
+        if self.run("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False).returncode == 0:
+            raise JanitorError(f"local branch {name} already exists; delete or rename it yourself and retry")
         self.run("checkout", "-b", name)
 
     def checkout(self, name: str) -> None:

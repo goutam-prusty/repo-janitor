@@ -35,7 +35,7 @@ class FakeLLM:
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path, monkeypatch):
     """A full sandbox: bare 'fork', working clone whose origin LOOKS like github, config, knowledge."""
     bare = tmp_path / "fork.git"
     sh("git", "init", "--bare", "-b", "main", str(bare))
@@ -64,6 +64,9 @@ def env(tmp_path):
     sh("git", "remote", "add", "upstream", f"https://github.com/{UPSTREAM}.git", cwd=work)
     sh("git", "config", f"url.{bare.as_posix()}.insteadOf", f"https://github.com/{FORK}.git", cwd=work)
     sh("git", "push", "origin", "main", cwd=work)
+    # TEST-ONLY: tolerate exactly this throw-away local transport; production leaves the allow-list empty.
+    from app.git_manager import GitManager
+    monkeypatch.setattr(GitManager, "TEST_ONLY_EFFECTIVE_URL_ALLOWLIST", (bare.as_posix(),))
 
     kdir = tmp_path / "root" / "knowledge"
     (kdir / "global").mkdir(parents=True)

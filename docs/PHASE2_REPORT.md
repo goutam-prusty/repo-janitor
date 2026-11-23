@@ -1,12 +1,12 @@
 # Phase 2 report (what was verified, what was not)
 
-Date: 2026-11-22. Environment: Linux sandbox, Node 22, yarn 1.22, Python 3.13. **No Gemini key, no forks and no GitHub credentials for your forks exist in this sandbox**, so every "real" step that needs them is a procedure in `PHASE2_INTEGRATION_TEST.md` for you to run.
+Date: 2026-11-22 (preflight fixes: 2026-11-23). Baseline commit for the fixes: `afaea6c2273ec90863975a0685d076cbc65c0884`; the fix commit is the commit that contains this paragraph (`git log -1 --format=%H -- docs/PHASE2_REPORT.md`), its SHA is also given in the hand-over message. Environment: Linux sandbox, Node 22, yarn 1.22, Python 3.13. **No Gemini key, no forks and no GitHub credentials for your forks exist in this sandbox**, so every "real" step that needs them is a procedure in `PHASE2_INTEGRATION_TEST.md` for you to run.
 Upstream clones used (read-only, shallow, scratch folders): AnythingLLM `master` @ 472b1e3, RAGFlow `main` @ d6fd68a, Onyx `main` @ 2582a29, Dify `main` @ 53f7db42, Open WebUI `main` @ 0666e59.
 
 ## Status of the 12 requests
 | # | Request | Status |
 |---|---|---|
-| 1 | Review published repo vs reported results | **Done.** `main` = 7fae5be, fresh clone + setup script + 159 tests passed, as reported. Phase 2 adds 17 tests (176 total). |
+| 1 | Review published repo vs reported results | **Done.** First release = `7fae5be` (fresh clone + setup script + 159 tests passed); Phase 2 = `afaea6c` (+17 tests, 176); preflight fixes = the commit containing this report (+36 tests, see below). |
 | 2 | Fork procedure | **Written** (guide section 1). Not executed: this sandbox cannot create forks. |
 | 3 | Knowledge bases vs real clones | **AnythingLLM: fully checked.** The other four: static checks only (scripts, make targets, path globs). Nothing was installed or executed for them. |
 | 4 | Incorrect/unverified commands | **Done for what is checkable** (list below). |
@@ -89,6 +89,20 @@ Tests on the patched tree: 5/5 new tests pass; lint passes.
 3. No record of what left the machine: added `logs/llm_audit.jsonl` (always: files sent, size, SHA-256, secret-scan result) and optional `llm.save_prompts` (exact prompt text).
 4. New commands: `--check-llm`, `--audit-exposure`, `--verify-commands <repo>`.
 5. The template for RAGFlow contradicted its own knowledge base (see above).
+
+## Preflight fixes (2026-11-23): verified in the sandbox
+Findings from the read-only preflight were fixed with a regression test for each (tests/test_preflight_fixes.py, 36 tests; each group was confirmed to fail against the previous code):
+| Finding | Fix | Test evidence |
+|---|---|---|
+| H1 dry run consumed the task (30-day cooldown) | a successful dry run is not recorded; a failed dry run is remembered only by later dry runs; AnythingLLM template has `scan_todos: false` | S1 and 2 more |
+| H2 AnythingLLM restrictions only in prose | `RESTRICTED_PATH_GLOBS` block + extended `restricted_paths`; Phase 2 `allowed_paths: ["server/__tests__/**"]`; new read-only `readable_paths` for `numbers.js` (restricted/sensitive paths still win) | 8 sensitive files refused for edit and read, 5 non-test files refused for edit, task flow |
+| M1 `insteadOf` bypass | `verify_remotes` also checks `git remote get-url --push` (all rewrites applied); test-only allowance is an empty class attribute, exact-match, set only by the test fixture | S2, pushInsteadOf, runner end-to-end, ssh rewrite accepted |
+| M2 hooks inherited secrets | git runs with an allow-list environment (no API keys/tokens) | S3 (pre-commit and pre-push hooks) |
+| M3 failed commit crashed the run | `error` outcome and history row; only the branch created by this run is removed (`branch -d`); existing branch refused untouched; push failure keeps the local commit and reports `error`; secrets redacted in history | S4 and 3 more |
+| L4 probe script | prints usage (exit 0 no args, 2 on bad args) | 4 tests |
+Documentation corrections: report row 1, step cross-references, shell/platform requirement with PowerShell equivalents, Node guidance (root `.nvmrc`), pre-push snapshot (`before-push.txt`, includes the fork's `master` SHA, which the earlier report did not record: `472b1e3` is only the *upstream* clone commit), `url.*` rewrite check, assisted-mode push behaviour.
+**Verified here:** the above, in the sandbox with throw-away repositories. **Not changed:** no fork, credential, Gemini call, scheduler or autonomous run was used; the template stays `enabled: false`, settings stay `dry_run`/`scheduler.enabled: false`/`automatic_commit: false`/`automatic_push: false`.
+**Known limits of the fixes:** the allow-list environment may omit a variable that an unusual credential helper needs (then the push fails safely with `error`: add the variable name to `_GIT_ENV_KEYS` consciously); a failed commit does not consume the task, so a persistently failing hook is retried on the next run.
 
 ## Still untested / open
 - Real Gemini request, quota behaviour and the free-tier model name (you must choose `llm.model`).

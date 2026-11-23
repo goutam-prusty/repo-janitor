@@ -39,7 +39,7 @@ Only commands read in the sources are listed. Anything not in this table is NOT 
 
 
 ## Verified against a real clone (2026-11-22) - read before enabling
-- Node: root `.nvmrc` = v24.22.2, `server/.nvmrc` = v18.18.0 (they differ; use the root version for tests unless CI says otherwise).
+- Node: root `.nvmrc` = v24.22.2, `server/.nvmrc` = v18.18.0 (they differ; `server/.nvmrc` is stale: AnythingLLM's CI uses Node 24, so use the ROOT `.nvmrc` for every folder and do not `nvm use` inside `server/`).
 - `yarn test` (`jest`) **fails with "Cannot find module" unless dependencies are installed in root AND `server/`** (and collector/frontend for their tests). With only root + server installed and no Prisma client, a full run gave 1110 passed / 63 failed: the failures need Prisma/DB.
 - The full passing baseline needs what CI does: `yarn setup:envs` (creates `.env` files, gitignored) and `yarn prisma:setup` (generate + `migrate dev` + seed: creates a local SQLite DB). These modify local files and are **not** allowlisted; the human runs them once.
 - Single files work after installs: `npx jest server/__tests__/utils/helpers/<name>.test.js`. Related tests for changed files: `npx jest --findRelatedTests <files>` (used with Repo Janitor's `{changed_files}`).

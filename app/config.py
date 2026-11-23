@@ -57,6 +57,7 @@ class RepoConfig:
     weight: int = 1
     allowed_paths: list[str] = field(default_factory=list)
     restricted_paths: list[str] = field(default_factory=list)
+    readable_paths: list[str] = field(default_factory=list)      # read-only context (never editable); restricted still wins
     commands: dict[str, CommandSpec] = field(default_factory=dict)
     test_commands: list[str] = field(default_factory=list)
     baseline_commands: list[str] = field(default_factory=list)   # must pass BEFORE the LLM is called
@@ -215,6 +216,7 @@ def _parse_repo(d: dict, idx: int) -> RepoConfig:
         weight=max(1, int(d.get("weight", 1))),
         allowed_paths=list(d.get("allowed_paths") or []),
         restricted_paths=list(d.get("restricted_paths") or []),
+        readable_paths=list(d.get("readable_paths") or []),
         commands=cmds, test_commands=tests, baseline_commands=baseline, tasks=tasks,
         scan_todos=bool(d.get("scan_todos", True)),
         require_compliance_review=bool(d.get("require_compliance_review", False)),
