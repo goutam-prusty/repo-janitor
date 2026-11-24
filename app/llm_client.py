@@ -1,19 +1,22 @@
 """Provider-independent LLM client with budgets, retries and rate-limit handling.
 
 Providers: `gemini` (official google-genai SDK) and `openai_compatible` (plain HTTPS).
-The client never switches model or provider on its own; when quota is exhausted it raises
-BudgetExceeded and the run stops until the next permitted execution.
+`LLMClient` talks to exactly one provider and never switches model or provider on its own; when quota is exhausted
+it raises BudgetExceeded and the run stops until the next permitted execution. Optional, explicitly configured
+multi-provider fallback lives in `llm_router.py` and reuses the single-attempt code below.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import date
 
+from .config import provider_family
 from .errors import BudgetExceeded, ConfigError, JanitorError
 from .logger import get_logger
 from .secret_scanner import scan_text
@@ -25,6 +28,11 @@ class LLMResult:
     text: str
     prompt_tokens: int
     completion_tokens: int
+    # Who answered. Ids/model names/endpoint hosts only, never credentials. Empty for test doubles.
+    provider_id: str = ""
+    model: str = ""
+    provider_family: str = ""
+    fallbacks: tuple = ()          # ids of providers that failed before this one answered (router only)
 
 
 class UsageTracker:
@@ -66,9 +74,30 @@ class UsageTracker:
         return {**self._today(), "daily_budget": self.daily_budget, "run_budget": self.run_budget}
 
 
+# Heuristics for "this 429 is not a temporary rate limit". Used only by the router, which must never fall back on a
+# billing, paid-quota or daily-quota stop. The single-provider client keeps its original `hard` semantics unchanged.
+_GEMINI_NON_TEMPORARY = ("per day", "perday", "daily", "limit: 0")     # NB: "billing" appears in every Gemini 429 text
+_COMPAT_NON_TEMPORARY = ("per day", "perday", "per-day", "daily", "insufficient_quota", "exceeded your current quota",
+                         "billing", "payment", "credit")
+_COMPAT_NON_TEMPORARY_WORDS = re.compile(r"\b(?:tpd|rpd)\b")
+_MAX_TEMPORARY_RETRY_AFTER = 3600      # a provider asking us to wait longer than an hour is not a temporary limit
+
+
+def _non_temporary(text: str, markers: tuple[str, ...]) -> bool:
+    low = text.lower()
+    return any(m in low for m in markers)
+
+
 class _RateLimited(Exception):
-    def __init__(self, retry_after: float | None, hard: bool = False):
-        self.retry_after, self.hard = retry_after, hard
+    """HTTP 429 / quota signal. Carries no response content.
+
+    `hard` is the original single-provider flag (stop for the day immediately). `non_temporary` is the stricter,
+    router-only signal that this is a billing / paid / daily quota stop. `status` is the HTTP status when known.
+    """
+
+    def __init__(self, retry_after: float | None, hard: bool = False, non_temporary: bool = False,
+                 status: int | None = None):
+        self.retry_after, self.hard, self.non_temporary, self.status = retry_after, hard, non_temporary, status
 
 
 class _ServerError(ConnectionError):
@@ -81,6 +110,14 @@ class _ServerError(ConnectionError):
     def __init__(self, status: int):
         super().__init__(f"HTTP {status}")
         self.status = status
+
+
+def check_prompt(system: str, prompt: str, max_input_chars: int) -> None:
+    """Privacy and size gate. Raises before any request is made, so nothing is sent or counted."""
+    if scan_text(system) or scan_text(prompt):
+        raise JanitorError("refusing to send a prompt that contains a secret-like string")
+    if len(system) + len(prompt) > max_input_chars:
+        raise JanitorError(f"prompt is {len(system) + len(prompt)} chars, limit is {max_input_chars}")
 
 
 class LLMClient:
@@ -101,20 +138,23 @@ class LLMClient:
     # ---- public --------------------------------------------------------
     def complete(self, system: str, prompt: str) -> LLMResult:
         # Privacy gate: nothing that looks like a secret may leave the machine.
-        if scan_text(system) or scan_text(prompt):
-            raise JanitorError("refusing to send a prompt that contains a secret-like string")
-        max_in = int(self.cfg["max_input_chars"])
-        if len(system) + len(prompt) > max_in:
-            raise JanitorError(f"prompt is {len(system) + len(prompt)} chars, limit is {max_in}")
+        check_prompt(system, prompt, int(self.cfg["max_input_chars"]))
         attempts = int(self.cfg["max_retries"])
         for attempt in range(1, attempts + 1):
             self.tracker.check()
             try:
                 res = self._call(system, prompt)
                 self.tracker.record(res.prompt_tokens, res.completion_tokens)
+                res.model = self.cfg["model"]
+                res.provider_family = provider_family(self.cfg["provider"], self.cfg.get("base_url", ""))
                 self.log.info("llm ok provider=%s model=%s prompt_tokens=%s completion_tokens=%s",
                               self.cfg["provider"], self.cfg["model"], res.prompt_tokens, res.completion_tokens)
                 return res
+            except ConfigError:
+                raise                                   # raised before any request was made: nothing to count
+            except JanitorError:
+                self.tracker.record()                   # e.g. HTTP 4xx: the request was made, so it counts
+                raise
             except _RateLimited as rl:
                 self.tracker.record()
                 if rl.hard or attempt == attempts:
@@ -152,7 +192,9 @@ class LLMClient:
             status = getattr(e, "code", None) or getattr(e, "status_code", None)
             msg = str(e).lower()
             if status == 429 or "resource_exhausted" in msg or "quota" in msg:
-                raise _RateLimited(None, hard="daily" in msg or "per day" in msg) from None
+                raise _RateLimited(None, hard="daily" in msg or "per day" in msg,
+                                   non_temporary=_non_temporary(msg, _GEMINI_NON_TEMPORARY),
+                                   status=status if isinstance(status, int) else None) from None
             if status in (500, 502, 503, 504):
                 raise _ServerError(status) from None
             raise JanitorError(f"Gemini request failed ({status or type(e).__name__})") from None
@@ -174,7 +216,14 @@ class LLMClient:
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 ra = e.headers.get("Retry-After")
-                raise _RateLimited(float(ra) if ra and ra.isdigit() else None) from None
+                retry_after = float(ra) if ra and ra.isdigit() else None
+                try:   # bounded read, used only for local classification; never logged, stored or put in a message
+                    body = e.read(2048).decode("utf-8", "replace")
+                except Exception:
+                    body = ""
+                non_temp = (_non_temporary(body, _COMPAT_NON_TEMPORARY) or bool(_COMPAT_NON_TEMPORARY_WORDS.search(body.lower()))
+                            or (retry_after is not None and retry_after > _MAX_TEMPORARY_RETRY_AFTER))
+                raise _RateLimited(retry_after, non_temporary=non_temp, status=429) from None
             if e.code >= 500:
                 raise ConnectionError(str(e.code)) from None
             raise JanitorError(f"LLM HTTP error {e.code}") from None

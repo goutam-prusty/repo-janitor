@@ -1,14 +1,17 @@
 """Load and validate settings.yaml and repositories.yaml. No secrets live in these files."""
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
 from .errors import ConfigError
+from .secret_scanner import scan_text
 
 MAX_REPOSITORIES = 5
 MODES = ("dry_run", "assisted", "autonomous")
@@ -25,6 +28,229 @@ MANDATORY_TRUE = (
 )
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 FORK_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+# ---- multi-provider routing / independent reviewer (both optional, both disabled by default) ----
+PROVIDER_TYPES = ("gemini", "openai_compatible")
+MAX_PROVIDERS = 8
+PROVIDER_KEYS = ("id", "provider", "model", "api_key_env", "base_url")
+ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,127}$")
+PLACEHOLDER_PREFIX = "REPLACE_WITH_"          # shipped in the example file; refused once a feature using it is enabled
+# Environment variables that hold other credentials and must never be sent to an LLM endpoint.
+RESERVED_CREDENTIAL_ENVS = {"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PAT"}
+# Fallback is allowed ONLY for these two situations. Any other key (e.g. on_auth_error, on_quota_exhausted) is rejected.
+FALLBACK_FLAGS = ("on_service_unavailable", "on_temporary_rate_limit")
+FALLBACK_LIMITS = {"attempts_per_provider": (1, 5), "max_total_attempts": (1, 20),
+                   "rate_limit_cooldown_seconds": (1, 3600)}
+ROUTING_KEYS = ("enabled", "order", "fallback")
+REVIEWER_KEYS = ("enabled", "providers", "max_tokens", "max_diff_chars")
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def endpoint_problem(url: Any) -> str | None:
+    """Strict check of an endpoint URL. Returns a problem description or None. HTTPS is mandatory unless loopback."""
+    if not isinstance(url, str) or not url or url != url.strip():
+        return "must be a non-empty URL without surrounding whitespace"
+    if any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in url):
+        return "contains whitespace, control or backslash characters"
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018  (raises ValueError on an invalid port)
+    except ValueError:
+        return "is not a well-formed URL"
+    if parts.scheme not in ("http", "https"):
+        return "scheme must be https (http is allowed only for localhost / loopback addresses)"
+    host = parts.hostname
+    if not host:
+        return "has no host"
+    if "@" in parts.netloc or parts.username or parts.password:
+        return "must not embed credentials; keys come from the api_key_env environment variable"
+    if parts.query or parts.fragment:
+        return "must not contain a query string or fragment"
+    if parts.scheme == "http" and not _is_loopback(host):
+        return "must use https for non-local endpoints (plain http is allowed only for localhost / loopback)"
+    return None
+
+
+def provider_family(provider: str, base_url: str = "") -> str:
+    """Identity used for reviewer independence: the vendor/endpoint, not the model or the config entry id."""
+    if provider == "gemini":
+        return "gemini"
+    parts = urlsplit(base_url or "")
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return f"{provider}:{host}{f':{port}' if port else ''}"
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    """One explicitly configured provider entry. Holds the NAME of the key variable, never a key."""
+    id: str
+    provider: str
+    model: str
+    api_key_env: str
+    base_url: str = ""
+
+    @property
+    def family(self) -> str:
+        return provider_family(self.provider, self.base_url)
+
+
+def _is_int(v: Any) -> bool:
+    return type(v) is int  # bool is an int subclass and must not pass
+
+
+def parse_providers(llm: dict, github_token_env: str = "GITHUB_TOKEN") -> tuple[dict[str, ProviderSpec], list[str]]:
+    """Validate llm.providers. Returns (specs by id, problems). Strict: unknown keys, duplicates, bad values all reject."""
+    problems: list[str] = []
+    raw = llm.get("providers")
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        return {}, ["llm.providers must be a list of provider entries"]
+    if len(raw) > MAX_PROVIDERS:
+        problems.append(f"llm.providers: at most {MAX_PROVIDERS} providers may be configured")
+    specs: dict[str, ProviderSpec] = {}
+    env_family: dict[str, str] = {}
+    for i, e in enumerate(raw):
+        where = f"llm.providers[{i}]"
+        if not isinstance(e, dict):
+            problems.append(f"{where} must be a mapping")
+            continue
+        for k in e:
+            if k not in PROVIDER_KEYS:
+                hint = " (credentials never go in YAML: use api_key_env)" if "key" in str(k).lower() \
+                    or "token" in str(k).lower() or "secret" in str(k).lower() else ""
+                problems.append(f"{where}: unknown key '{k}'{hint}")
+        pid, ptype = e.get("id"), e.get("provider")
+        model, env, base = e.get("model"), e.get("api_key_env"), e.get("base_url", "")
+        ok = True
+        if not isinstance(pid, str) or not SLUG_RE.match(pid):
+            problems.append(f"{where}: id must be a lowercase slug (letters, digits, '_' or '-')")
+            ok = False
+        elif pid in specs:
+            problems.append(f"{where}: duplicate provider id '{pid}'")
+            ok = False
+        if ptype not in PROVIDER_TYPES:
+            problems.append(f"{where}: provider must be one of {PROVIDER_TYPES}")
+            ok = False
+        if not isinstance(model, str) or not model.strip():
+            problems.append(f"{where}: model is missing (choose it explicitly; models are never auto-selected)")
+            ok = False
+        elif not MODEL_RE.match(model):
+            problems.append(f"{where}: model id contains unsupported characters")
+            ok = False
+        if not isinstance(env, str) or not ENV_NAME_RE.match(env) or scan_text(env):
+            problems.append(f"{where}: api_key_env must be an environment variable NAME (UPPER_SNAKE_CASE), not a key")
+            ok = False
+        elif env in RESERVED_CREDENTIAL_ENVS or env == github_token_env:
+            problems.append(f"{where}: api_key_env '{env}' holds a different credential and cannot be used for an LLM")
+            ok = False
+        if base is None:
+            base = ""
+        if ptype == "gemini":
+            if base:
+                problems.append(f"{where}: base_url must be empty for gemini (the official SDK endpoint is fixed)")
+                ok = False
+        elif ptype == "openai_compatible":
+            bad = endpoint_problem(base) if base else "is required for openai_compatible"
+            if bad:
+                problems.append(f"{where}: base_url {bad}")
+                ok = False
+        if not ok:
+            continue
+        spec = ProviderSpec(pid, ptype, model.strip(), env, base.rstrip("/") if base else "")
+        # One key variable may not be shared across different vendors/endpoints: that would send a key to a third party.
+        if env_family.setdefault(env, spec.family) != spec.family:
+            problems.append(f"{where}: api_key_env '{env}' is already used by a different provider endpoint")
+            continue
+        specs[pid] = spec
+    return specs, problems
+
+
+def _id_list(value: Any, name: str, known: dict[str, ProviderSpec], problems: list[str]) -> list[str]:
+    if value is None:
+        value = []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        problems.append(f"{name} must be a list of provider ids")
+        return []
+    if len(value) != len(set(value)):
+        problems.append(f"{name} must not list a provider twice")
+    for v in value:
+        if v not in known:
+            problems.append(f"{name}: unknown provider id '{v}' (define it under llm.providers)")
+    return [v for v in value if v in known]
+
+
+def _validate_llm_extensions(llm: dict, github_token_env: str) -> list[str]:
+    """Strict validation of llm.providers / llm.routing / llm.reviewer. Everything here is optional and off by default."""
+    specs, problems = parse_providers(llm, github_token_env)
+    routing, reviewer = llm.get("routing"), llm.get("reviewer")
+    used: list[str] = []                                   # provider ids that an enabled feature will actually call
+
+    if not isinstance(routing, dict):
+        problems.append("llm.routing must be a mapping")
+    else:
+        for k in routing:
+            if k not in ROUTING_KEYS:
+                problems.append(f"llm.routing: unknown key '{k}'")
+        if not isinstance(routing.get("enabled"), bool):
+            problems.append("llm.routing.enabled must be true or false")
+        order = _id_list(routing.get("order"), "llm.routing.order", specs, problems)
+        if routing.get("enabled") is True:
+            if not order:
+                problems.append("llm.routing.order must list at least one provider id when routing is enabled")
+            used += order
+        fb = routing.get("fallback")
+        if not isinstance(fb, dict):
+            problems.append("llm.routing.fallback must be a mapping")
+        else:
+            for k, v in fb.items():
+                if k in FALLBACK_FLAGS:
+                    if not isinstance(v, bool):
+                        problems.append(f"llm.routing.fallback.{k} must be true or false")
+                elif k in FALLBACK_LIMITS:
+                    lo, hi = FALLBACK_LIMITS[k]
+                    if not _is_int(v) or not lo <= v <= hi:
+                        problems.append(f"llm.routing.fallback.{k} must be an integer between {lo} and {hi}")
+                else:
+                    problems.append(f"llm.routing.fallback.{k} is not a permitted fallback policy: fallback exists only "
+                                    f"for {', '.join(FALLBACK_FLAGS)}, never for auth, billing, quota or request errors")
+
+    if not isinstance(reviewer, dict):
+        problems.append("llm.reviewer must be a mapping")
+    else:
+        for k in reviewer:
+            if k not in REVIEWER_KEYS:
+                problems.append(f"llm.reviewer: unknown key '{k}'")
+        if not isinstance(reviewer.get("enabled"), bool):
+            problems.append("llm.reviewer.enabled must be true or false")
+        cands = _id_list(reviewer.get("providers"), "llm.reviewer.providers", specs, problems)
+        if reviewer.get("enabled") is True:
+            if not cands:
+                problems.append("llm.reviewer.providers must list at least one provider id when the reviewer is enabled")
+            used += cands
+        for key, lo, hi in (("max_tokens", 1, 4000), ("max_diff_chars", 500, 100000)):
+            v = reviewer.get(key)
+            if not _is_int(v) or not lo <= v <= hi:
+                problems.append(f"llm.reviewer.{key} must be an integer between {lo} and {hi}")
+
+    for pid in dict.fromkeys(used):
+        if specs[pid].model.startswith(PLACEHOLDER_PREFIX):
+            problems.append(f"provider '{pid}' still has the placeholder model id; set a real model you have verified "
+                            f"is available (and free, if that matters to you) for your account")
+    return problems
 
 
 @dataclass
@@ -110,6 +336,22 @@ class Settings:
     def mode(self) -> str:
         return self.get("execution", "mode", default="dry_run")
 
+    @property
+    def provider_specs(self) -> dict[str, ProviderSpec]:
+        """Explicitly configured provider entries by id (empty unless llm.providers is set)."""
+        specs, problems = parse_providers(self.raw["llm"], str(self.get("github", "token_env", default="GITHUB_TOKEN")))
+        if problems:
+            raise ConfigError("; ".join(problems))
+        return specs
+
+    @property
+    def routing_enabled(self) -> bool:
+        return self.get("llm", "routing", "enabled", default=False) is True
+
+    @property
+    def reviewer_enabled(self) -> bool:
+        return self.get("llm", "reviewer", "enabled", default=False) is True
+
 
 DEFAULTS: dict[str, Any] = {
     "application": {"name": "repo-janitor", "timezone": "Asia/Kolkata"},
@@ -119,6 +361,13 @@ DEFAULTS: dict[str, Any] = {
         "api_key_env": "GEMINI_API_KEY", "base_url": "", "max_retries": 3,
         "daily_request_budget": 40, "max_requests_per_run": 3, "max_input_chars": 24000,
         "allow_paid_models": False, "save_prompts": False,
+        # Optional extensions, all inert by default. Existing single-provider settings above keep working unchanged.
+        "providers": [],
+        "routing": {"enabled": False, "order": [],
+                    "fallback": {"on_service_unavailable": True, "on_temporary_rate_limit": True,
+                                 "attempts_per_provider": 2, "max_total_attempts": 6,
+                                 "rate_limit_cooldown_seconds": 60}},
+        "reviewer": {"enabled": False, "providers": [], "max_tokens": 800, "max_diff_chars": 12000},
     },
     "scheduler": {
         "enabled": False,
@@ -235,6 +484,7 @@ def validate(settings: Settings) -> list[str]:
             problems.append(f"{sec}.{key} must stay true (security checks cannot be disabled)")
     if s.get("llm", "allow_paid_models") is True:
         problems.append("llm.allow_paid_models must be false: Repo Janitor never silently uses paid models")
+    problems += _validate_llm_extensions(s.raw["llm"], str(s.get("github", "token_env", default="GITHUB_TOKEN")))
     for d in s.get("scheduler", "working_days", default=[]):
         if str(d).lower() not in WEEKDAYS:
             problems.append(f"scheduler.working_days: unknown day '{d}'")

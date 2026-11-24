@@ -17,6 +17,8 @@ Repo Janitor edits repositories on your machine and pushes to your GitHub forks 
 | Secrets in commits | Added diff lines scanned; abort and roll back | `validator.py` |
 | Secrets in logs | Known env secrets and patterns redacted | `logger.py` |
 | Paid / runaway API use | Daily and per-run request budgets, no model switching, quota exhaustion stops the day | `llm_client.py` |
+| Multi-provider routing (optional, off by default) | Only explicitly listed providers; strict config validation (unique ids, env-var NAMES, https for non-local endpoints, no credentials in YAML or URLs, key variable not shared across endpoints); fallback only for 5xx/unavailability and temporary rate limits, never for 401/403, billing, hard quota, bad requests, secret/size failures, invalid responses or global budgets; every attempt, failed ones included, counts against the shared budgets; bounded attempts and sleeps; per-provider state holds only ids, flags and timestamps | `config.py`, `llm_router.py`, `llm_client.py` |
+| Independent reviewer (optional, off by default) | Different provider family or the review is skipped with a reason; no tools, no environment or config in the prompt; secret/size gate; output parsed as bounded, redacted data; advisory only and never consulted before tests and security checks; same global budgets | `reviewer.py`, `runner.py` |
 | Meaningless commits | No-op, whitespace-only, comment-only, version-only rejected; size limits | `patch_manager.py`, `validator.py` |
 | Weakening security | Mandatory switches cannot be false; agent never writes `config/` or `knowledge/` | `config.validate` |
 | Fake authorship | Automation identity by default, `Automated-by` trailer, human identity only for changes you approved and only if enabled; no history rewriting | `runner.py` |
@@ -27,7 +29,8 @@ Repo Janitor edits repositories on your machine and pushes to your GitHub forks 
 * Tests run project code on your machine (`npm`, `uv`, `pytest`): a malicious fork/upstream change could run code. Only enable repositories you trust and keep their dependencies up to date. Child processes get a scrubbed environment, but they run with your user's file permissions.
 * Git itself uses your credentials (credential manager / ssh agent) for pushes. Limit that token to the five forks with Contents read/write only.
 * The secret scanner is pattern based; it cannot catch every secret.
-* Free LLM tiers may retain prompts (see README).
+* Free LLM tiers may retain prompts (see README). With routing or a reviewer enabled, the same prompt content may go to more than one vendor: enable only providers whose terms you accept. Free eligibility of a specific model on your account must be verified by you; Repo Janitor never assumes it.
+* Classifying a 429 as "temporary" or "hard quota" relies on provider response text and headers, which vary and can change. The classifier errs towards not falling back, but verify it against the providers you enable.
 * `github.verify_fork_via_api` is optional and read-only.
 
 ## Reporting

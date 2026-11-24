@@ -25,6 +25,9 @@ _SECRET_ENV_HINTS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD")
 def check_llm(settings: Settings) -> dict:
     """One real request, tiny prompt, no repository content, one attempt, counted in the daily budget."""
     cfg = dict(settings.raw["llm"])
+    if settings.routing_enabled:           # ping only the primary configured provider; never a fallback
+        spec = settings.provider_specs[cfg["routing"]["order"][0]]
+        cfg.update(provider=spec.provider, model=spec.model, api_key_env=spec.api_key_env, base_url=spec.base_url)
     cfg["max_tokens"] = min(int(cfg["max_tokens"]), 64)
     cfg["max_retries"] = 1
     state = State(settings.state_dir)
@@ -46,6 +49,7 @@ class Finding:
 
 def _secret_values(settings: Settings) -> dict[str, str]:
     names = {settings.get("llm", "api_key_env"), settings.get("github", "token_env")}
+    names |= {spec.api_key_env for spec in settings.provider_specs.values()}
     names |= {k for k in os.environ if any(h in k.upper() for h in _SECRET_ENV_HINTS)}
     return {n: os.environ[n] for n in names if n and len(os.environ.get(n, "")) >= 8}
 

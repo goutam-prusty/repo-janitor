@@ -12,7 +12,9 @@ from . import __version__
 from .config import Settings, load_settings
 from .errors import ConfigError, JanitorError, SecurityError
 from .knowledge_loader import missing_files, update_knowledge_file
-from .llm_client import LLMClient, UsageTracker
+from .llm_client import UsageTracker
+from .llm_router import ProviderStateStore, build_generator
+from .reviewer import build_reviewer
 from .logger import RunHistory, setup_logging
 from .repository_manager import validate_repository
 from .runner import Runner
@@ -71,6 +73,8 @@ def _settings(args) -> Settings:
 def _approve(diff: str, info: dict) -> bool:
     print(f"Commit message : {info['commit_message']}\nFiles          : {', '.join(info['files'])}")
     print(f"Lines          : +{info['added']} -{info['deleted']}\nTests          : {info['tests']}")
+    if info.get("review"):
+        print(f"Review         : {info['review']}  (advisory only)")
     return input("Commit and push this change? Type 'yes' to approve: ").strip().lower() == "yes"
 
 
@@ -79,8 +83,9 @@ def make_runner(settings: Settings, echo=print) -> Runner:
     history = RunHistory(settings.log_dir)
     llm_cfg = settings.raw["llm"]
     tracker = UsageTracker(state, llm_cfg["daily_request_budget"], llm_cfg["max_requests_per_run"])
-    llm = LLMClient(llm_cfg, tracker)
-    return Runner(settings, state, history, llm=llm, approve=_approve, echo=echo)
+    llm = build_generator(settings, state, tracker)                 # LLMClient unless llm.routing.enabled
+    reviewer = build_reviewer(settings, state, tracker)            # None unless llm.reviewer.enabled; same tracker
+    return Runner(settings, state, history, llm=llm, approve=_approve, echo=echo, reviewer=reviewer)
 
 
 def cmd_validate(settings: Settings) -> int:
@@ -124,8 +129,11 @@ def cmd_status(settings: Settings) -> int:
 
 def cmd_usage(settings: Settings) -> int:
     llm = settings.raw["llm"]
-    print(json.dumps(UsageTracker(State(settings.state_dir), llm["daily_request_budget"],
-                                  llm["max_requests_per_run"]).summary(), indent=2))
+    state = State(settings.state_dir)
+    out = UsageTracker(state, llm["daily_request_budget"], llm["max_requests_per_run"]).summary()
+    if settings.routing_enabled or settings.reviewer_enabled:
+        out["providers"] = ProviderStateStore(state).snapshot()
+    print(json.dumps(out, indent=2))
     return 0
 
 

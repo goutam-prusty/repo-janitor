@@ -30,7 +30,7 @@ Everything the LLM can influence goes through step 7-10. The LLM never sees cred
 * Three modes: **dry_run** (default), **assisted** (you approve each diff), **autonomous**.
 * Per-project knowledge bases (`knowledge/projects/*`) plus global rules; only the relevant ones are sent to the LLM.
 * Limits (configurable): 3 files, 50 changed lines, 1 task per run, daily task limit, LLM request budgets.
-* Provider-independent LLM client: Google Gemini (official SDK) or any OpenAI-compatible endpoint. No automatic fallback to another model, never a silent paid model.
+* Provider-independent LLM client: Google Gemini (official SDK) or any OpenAI-compatible endpoint. By default there is no fallback to another model and never a silent paid model. Optional, explicitly configured multi-provider fallback and an independent read-only reviewer are available (both off by default, see below).
 * Mon-Fri scheduler with an 8-hour window, randomised start (seeded per day, stable across restarts), jittered interval, no overlapping runs, safe after reboot.
 * Emergency stop, rotating log, JSONL run history, `--summary`.
 * No web UI, no database server, no agent framework. Plain Python + git.
@@ -43,6 +43,24 @@ Everything the LLM can influence goes through step 7-10. The LLM never sees cred
 | OpenAI-compatible | `provider: openai_compatible`, `base_url`, `api_key_env` | Any `/chat/completions` endpoint (Groq, OpenRouter, a local server, ...). |
 
 **Privacy.** Whatever is in the prompt (task text, project rules, the few source files needed) is sent to the provider. Free tiers of hosted APIs commonly permit the provider to retain data and use it to improve products, unlike paid tiers; read your provider's *current* terms before enabling this on code you consider sensitive. The projects here are public open source, which lowers the stakes. Repo Janitor never sends API keys, tokens, `.env` files, key files or unrelated files, and aborts if a prompt or a source file contains a secret-like string.
+
+## Optional: multi-provider fallback and independent review
+
+Both features are **disabled by default**; the single-provider `llm:` settings keep working unchanged. They live under `llm.providers`, `llm.routing` and `llm.reviewer` in `settings.yaml` (see `config/settings.example.yaml`; the shipped values are placeholders, never real keys or verified model ids).
+
+**Providers.** You list each provider explicitly: a unique `id`, `provider` (`gemini` or `openai_compatible`), `model`, `base_url` (OpenAI-compatible only; `https` is required except for `localhost` / loopback) and `api_key_env`, the *name* of the environment variable that holds the key. Only listed providers are ever called: no model discovery, no arbitrary endpoints. Gemini always goes through the official SDK.
+
+> **Free eligibility is yours to verify.** A provider offering a free tier does not make a particular model free for your account. Before enabling a provider, check that exact account, model, rate limits and data-retention terms yourself, and re-check them occasionally. Repo Janitor never assumes a model is free, and `allow_paid_models` must stay `false`.
+
+**Fallback policy** (`llm.routing`). The next provider in `routing.order` is tried only for:
+* retryable service errors: HTTP 5xx, timeouts, connection failures (`on_service_unavailable`);
+* a *temporary* rate limit, meaning a 429 that does not look like a billing, paid-quota or daily-quota stop (`on_temporary_rate_limit`). The provider is put on a persisted cooldown (no sleeping, no retry of that 429).
+
+It never falls back for HTTP 401/403, billing / paid / daily-quota exhaustion, an invalid model or malformed request, a secret-scan or prompt-size failure, an invalid response, or any global budget limit. If the preferred provider hit a hard quota today, requests stop rather than silently moving to another provider; a quota stop on one provider does not disable the others (for example the reviewer's). Misclassification errs towards *not* falling back.
+
+**Budgets.** There is one daily and one per-run budget for everything: every network attempt counts (retries, fallbacks, generation, review), failed attempts included, and a global limit stops all providers immediately. `attempts_per_provider` (1-5) and `max_total_attempts` (1-20) bound each request; retry pauses are capped at 10 s.
+
+**Independent reviewer** (`llm.reviewer`). After a change has passed validation and tests, one advisory review can be requested from a provider of a **different vendor/endpoint** than the generator. If none is available (not configured, key missing, cooling down, quota reached, budget used up) the review is skipped and the reason is recorded; the generator's provider is never used as a fallback reviewer. The reviewer is a plain text request with no tools: it gets the task, rationale, risks, changed files, test results and diff, never environment variables, keys or config, and the usual secret / size gate applies. Its verdict is shown to you and recorded in the run history (`review`) but cannot override tests, security checks, allowlists or your approval.
 
 ## Security model (summary, details in SECURITY.md)
 
@@ -141,7 +159,7 @@ Recommended rollout: (1) several dry runs per repo and read the diffs, (2) assis
 `docs/PHASE2_INTEGRATION_TEST.md` is the step-by-step procedure for the first real-world test (forks, verification, Gemini ping, dry run, assisted push, stop/budget/restart checks, exposure audit). `docs/PHASE2_REPORT.md` records what was verified in the development sandbox and what still needs your machine. Helper commands: `--verify-commands <repo>`, `--check-llm`, `--audit-exposure`; helper script: `scripts/phase2_scheduler_probe.py`.
 
 ## Cost considerations
-Each task uses 1-3 LLM requests (default caps: 3 per run, 40 per day, `max_tasks_per_day: 3`). With a free tier this costs nothing; when the quota is exhausted the run stops and waits. `allow_paid_models` must stay `false`; Repo Janitor has no code to switch models.
+Each task uses 1-3 LLM requests (default caps: 3 per run, 40 per day, `max_tasks_per_day: 3`). With a free tier this costs nothing; when the quota is exhausted the run stops and waits. `allow_paid_models` must stay `false`; Repo Janitor has no code to switch to a paid model. With optional routing/reviewer enabled, each attempt on any provider, including reviews, uses the same request budgets, so budget for up to one extra request per task for the review.
 
 ## Troubleshooting
 | Symptom | Fix |

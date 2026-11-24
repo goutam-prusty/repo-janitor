@@ -18,5 +18,13 @@ class BudgetExceeded(JanitorError):
     """LLM request/day budget exhausted. Never fall back to another model."""
 
 
+class ProviderUnavailable(BudgetExceeded):
+    """One provider hit a hard quota/billing stop or a temporary rate limit and no fallback is permitted.
+
+    A BudgetExceeded subclass so existing handlers treat it as "stop and wait", but distinguishable from a *global*
+    per-run/daily budget stop, which affects every provider.
+    """
+
+
 class EmergencyStop(SecurityError):
     pass

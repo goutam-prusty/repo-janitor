@@ -22,6 +22,45 @@ llm:
   max_input_chars: 24000    # prompts larger than this are refused, not truncated silently
   allow_paid_models: false  # must stay false; Repo Janitor never switches models on its own
 
+  # ---- OPTIONAL: multi-provider routing and an independent reviewer (both OFF by default) -------------
+  # Nothing below is used unless routing.enabled / reviewer.enabled is set to true. The single-provider
+  # settings above keep working unchanged when these stay disabled.
+  #
+  # Providers are only ever the ones you list here: no model discovery, no arbitrary endpoints.
+  # Entries hold the NAME of an environment variable, never a key. The model ids below are PLACEHOLDERS:
+  # they have not been verified as free (or even as existing). A provider offering a free tier does not make a
+  # given model free for your account; verify eligibility, rate limits and data-retention terms yourself for the
+  # specific account and model, and re-check them from time to time. Enabling a feature that still uses a
+  # REPLACE_WITH_ placeholder is refused at startup.
+  providers: []
+  # providers:
+  #   - id: gemini_main                  # unique lowercase slug
+  #     provider: gemini                 # gemini | openai_compatible
+  #     model: REPLACE_WITH_MODEL_ID
+  #     api_key_env: GEMINI_API_KEY      # environment variable NAME
+  #   - id: compat_secondary
+  #     provider: openai_compatible
+  #     model: REPLACE_WITH_MODEL_ID
+  #     base_url: https://openai-compatible.example.com/v1   # https required unless localhost / loopback
+  #     api_key_env: OPENAI_COMPAT_API_KEY
+  routing:
+    enabled: false
+    order: []                            # provider ids, first = primary, e.g. [gemini_main, compat_secondary]
+    fallback:                            # fallback is ONLY ever allowed for these two situations:
+      on_service_unavailable: true       #   HTTP 5xx / timeouts / connection failures
+      on_temporary_rate_limit: true      #   a temporary 429 that is not a billing, paid-quota or daily-quota stop
+      attempts_per_provider: 2           # 1-5 network attempts on one provider before moving on
+      max_total_attempts: 6              # 1-20 network attempts across all providers for one request
+      rate_limit_cooldown_seconds: 60    # 1-3600 provider cooldown after a temporary 429 (kept in state, no sleeping)
+    # Never falls back on: HTTP 401/403, billing / paid / daily quota, invalid model or request, secret-scan or
+    # prompt-size failures, invalid responses, or any global (per-run / daily) budget limit. Every attempt counts
+    # against daily_request_budget and max_requests_per_run above, whichever provider it goes to.
+  reviewer:                              # advisory, read-only second opinion from a DIFFERENT provider
+    enabled: false
+    providers: []                        # candidate provider ids (from the list above), in order of preference
+    max_tokens: 800
+    max_diff_chars: 12000                # larger diffs are not reviewed (the review is skipped and says why)
+
 scheduler:
   enabled: false
   working_days: [monday, tuesday, wednesday, thursday, friday]

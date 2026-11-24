@@ -72,8 +72,11 @@ def build_prompt(task: Task, repo: RepoConfig, knowledge_text: str, ctx: list[tu
 
 class Runner:
     def __init__(self, settings: Settings, state: State, history: RunHistory, llm=None,
-                 approve: Callable[[str, dict], bool] | None = None, echo: Callable[[str], None] = print):
+                 approve: Callable[[str, dict], bool] | None = None, echo: Callable[[str], None] = print,
+                 reviewer=None):
         self.s, self.state, self.history, self.llm = settings, state, history, llm
+        self.reviewer = reviewer              # optional independent read-only reviewer; advisory output only
+        self._generator_family = ""
         self.approve = approve or (lambda diff, info: False)
         self.echo = echo
         self._mode = "dry_run"
@@ -210,8 +213,11 @@ class Runner:
         self._audit_request(repo, task, prompt, [p for p, _ in ctx])
         self._bump_daily()
         result = self.llm.complete(SYSTEM_PROMPT, prompt)
-        rec["llm"] = {"provider": s.get("llm", "provider"), "model": s.get("llm", "model"),
+        self._generator_family = result.provider_family
+        rec["llm"] = {"provider": s.get("llm", "provider"), "model": result.model or s.get("llm", "model"),
                       "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens}
+        if result.provider_id:                # multi-provider routing: record which configured provider answered
+            rec["llm"].update(provider_id=result.provider_id, fallbacks=list(result.fallbacks))
         try:
             proposal = parse_proposal(result.text)
         except ProposalError as e:
@@ -327,6 +333,11 @@ class Runner:
                     "rationale": proposal.rationale, "risks": proposal.risks}
             rec["commit_message"] = proposal.commit_message.split("\n")[0]
             rec["proposal"] = {"rationale": proposal.rationale, "risks": proposal.risks}
+            review = self._advisory_review(proposal, task, files, tests, final_diff)
+            if review is not None:
+                rec["review"] = review.as_record()
+                info["review"] = review.summary()
+                self.echo(f"\n--- {review.summary()} ---")
 
             if mode == "dry_run":
                 self.echo(f"\n--- DRY RUN: proposed change for {repo.name} ---\n{final_diff}\n"
@@ -358,6 +369,22 @@ class Runner:
                 except Exception:
                     pass
             raise
+
+    def _advisory_review(self, proposal, task: Task, files: list[str], tests: list[dict], diff: str):
+        """Optional second opinion. Advisory only: this never changes the outcome, never raises, and the run does not
+        branch on the verdict. Tests, security checks, allowlists and user approval all happen independently of it."""
+        if self.reviewer is None:
+            return None
+        from .reviewer import ReviewOutcome
+        if self.state.stop_requested():
+            return ReviewOutcome("skipped", reason="emergency stop is active")
+        try:
+            return self.reviewer.review(generator_family=self._generator_family, task=task.title,
+                                        rationale=proposal.rationale, risks=proposal.risks, files=files,
+                                        tests=tests, diff=diff)
+        except Exception as e:  # advisory feature: whatever goes wrong must not affect the run
+            self.log.warning("advisory review failed: %s", type(e).__name__)
+            return ReviewOutcome("skipped", reason=f"review failed unexpectedly ({type(e).__name__})")
 
     @staticmethod
     def _undo(root: Path, git: GitManager, applied) -> None:
