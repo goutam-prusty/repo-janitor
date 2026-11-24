@@ -71,6 +71,18 @@ class _RateLimited(Exception):
         self.retry_after, self.hard = retry_after, hard
 
 
+class _ServerError(ConnectionError):
+    """Provider answered with a transient HTTP 5xx. Carries only the integer status, never any response content.
+
+    A ConnectionError subclass, so it is retried exactly like before, but it stays distinguishable from a real
+    transport failure (a plain ConnectionError / URLError / TimeoutError).
+    """
+
+    def __init__(self, status: int):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
 class LLMClient:
     def __init__(self, cfg: dict, tracker: UsageTracker):
         self.cfg = cfg
@@ -114,7 +126,8 @@ class LLMClient:
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 self.tracker.record()
                 if attempt == attempts:
-                    raise JanitorError(f"LLM request failed: {type(e).__name__}") from None
+                    what = f"HTTP {e.status}" if isinstance(e, _ServerError) else type(e).__name__
+                    raise JanitorError(f"LLM request failed: {what}") from None
                 time.sleep(min(2 ** attempt, 30))
         raise JanitorError("LLM request failed")
 
@@ -141,7 +154,7 @@ class LLMClient:
             if status == 429 or "resource_exhausted" in msg or "quota" in msg:
                 raise _RateLimited(None, hard="daily" in msg or "per day" in msg) from None
             if status in (500, 502, 503, 504):
-                raise ConnectionError(str(status)) from None
+                raise _ServerError(status) from None
             raise JanitorError(f"Gemini request failed ({status or type(e).__name__})") from None
         um = getattr(resp, "usage_metadata", None)
         return LLMResult(resp.text or "", getattr(um, "prompt_token_count", 0) or 0,
