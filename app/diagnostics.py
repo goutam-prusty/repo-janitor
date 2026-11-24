@@ -7,7 +7,7 @@ import re
 import shutil
 import time
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 from .config import RepoConfig, Settings
 from .errors import JanitorError
@@ -96,7 +96,35 @@ _PM = {"yarn", "npm", "pnpm", "bun"}
 _NPM_BUILTIN = {"install", "ci", "test", "run", "exec", "add", "start", "x"}
 
 
+_NODE_NAMES = {"node", "node.exe"}
+
+
+def _as_pure_path(s: str) -> PurePath:
+    """Interpret a string as a Windows path if it looks like one, so the shape check is platform independent."""
+    if "\\" in s or re.match(r"^[A-Za-z]:", s):
+        return PureWindowsPath(s)
+    return PurePosixPath(s)
+
+
+def _corepack_yarn(argv: list[str]) -> list[str] | None:
+    """Recognise exactly: node[.exe] <absolute>/node_modules/corepack/dist/corepack.js yarn <args...>.
+
+    Returns the equivalent plain Yarn argv (["yarn", <args...>]) or None. This is a shape check only: it does not
+    touch the filesystem, and anything that deviates (relative entry point, other file name or directory layout,
+    another package manager, an arbitrary Node script) is not recognised.
+    """
+    if len(argv) < 4 or Path(argv[0]).name.lower() not in _NODE_NAMES or argv[2] != "yarn":
+        return None
+    entry = _as_pure_path(argv[1])
+    if not entry.is_absolute() or entry.name.lower() != "corepack.js":
+        return None
+    if entry.parent.name.lower() != "dist" or entry.parent.parent.name.lower() != "corepack":
+        return None
+    return ["yarn", *argv[3:]]
+
+
 def _script_of(argv: list[str]) -> str | None:
+    argv = _corepack_yarn(argv) or argv
     exe = Path(argv[0]).name.lower().removesuffix(".cmd").removesuffix(".exe")
     if exe not in _PM or len(argv) < 2:
         return None
@@ -125,13 +153,17 @@ def verify_commands(repo: RepoConfig, settings: Settings) -> list[tuple[str, str
         if shutil.which(argv[0]) is None:
             rows.append(("FAIL", label, f"executable '{argv[0]}' not on PATH"))
             continue
+        corepack = _corepack_yarn(argv)
+        if corepack is not None and not Path(argv[1]).is_file():
+            rows.append(("FAIL", label, f"corepack entry point not found: {argv[1]}"))
+            continue
         script = _script_of(argv)
         pkg = cwd / "package.json"
         if script and pkg.is_file():
             scripts = json.loads(pkg.read_text(encoding="utf-8")).get("scripts", {})
             if script in scripts:
                 rows.append(("OK", label, f"script '{script}' = {scripts[script][:70]}"))
-            elif argv[0] in ("yarn", "npm") and script == "test":
+            elif (corepack or argv)[0] in ("yarn", "npm") and script == "test":
                 rows.append(("WARN", label, "no 'test' script in package.json"))
             else:
                 rows.append(("FAIL", label, f"no script '{script}' in {pkg.relative_to(root)}"))

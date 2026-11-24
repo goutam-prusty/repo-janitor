@@ -4,8 +4,8 @@ import sys
 import pytest
 
 from app import diagnostics
-from app.command_runner import expand_argv
-from app.config import CommandSpec
+from app.command_runner import expand_argv, run_command
+from app.config import CommandSpec, RepoConfig
 from app.errors import SecurityError
 from app.llm_client import LLMResult
 from tests.conftest import FakeLLM, good_proposal, sh
@@ -159,3 +159,117 @@ def test_verify_commands_reports_ok_fail_and_warn(env):
     import shutil
     if shutil.which("npm"):
         assert ("OK", "command lint") in rows and rows[("FAIL", "command nolint")].startswith("no script")
+
+
+# ---- Corepack / Yarn invocation: node[.exe] <abs>/node_modules/corepack/dist/corepack.js yarn <cmd> ------------
+def _fake_node(directory):
+    """A file named like node that shutil.which accepts. It is only resolved by verification, never executed."""
+    node = directory / ("node.exe" if sys.platform == "win32" else "node")
+    node.write_text("")
+    node.chmod(0o755)
+    return node
+
+
+def _corepack_entry(directory):
+    entry = directory / "node_modules" / "corepack" / "dist" / "corepack.js"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("")
+    return entry
+
+
+def _verify_one(env, argv, scripts=None):
+    repo = env.settings.repositories[0]
+    repo.commands.clear()
+    repo.commands["x"] = CommandSpec("x", argv)
+    if scripts is not None:
+        (env.work / "package.json").write_text(json.dumps({"scripts": scripts}))
+    return [(s, d) for s, subj, d in diagnostics.verify_commands(repo, env.settings) if subj.startswith("command x")]
+
+
+def test_corepack_yarn_with_existing_script_is_ok(env, tmp_path):
+    node, entry = _fake_node(tmp_path), _corepack_entry(tmp_path)
+    [(status, detail)] = _verify_one(env, [str(node), str(entry), "yarn", "lint"], {"lint": "eslint ."})
+    assert status == "OK" and detail.startswith("script 'lint'")
+    [(status, detail)] = _verify_one(env, [str(node), str(entry), "yarn", "run", "lint"], {"lint": "eslint ."})
+    assert status == "OK" and detail.startswith("script 'lint'")
+
+
+def test_corepack_yarn_with_missing_script_fails(env, tmp_path):
+    node, entry = _fake_node(tmp_path), _corepack_entry(tmp_path)
+    [(status, detail)] = _verify_one(env, [str(node), str(entry), "yarn", "nonexistent"], {"lint": "eslint ."})
+    assert status == "FAIL" and detail.startswith("no script 'nonexistent'")
+    [(status, _)] = _verify_one(env, [str(node), str(entry), "yarn", "test"], {"lint": "eslint ."})
+    assert status == "WARN"  # same leniency as plain `yarn test`
+
+
+def test_corepack_yarn_with_missing_entry_point_fails(env, tmp_path):
+    node = _fake_node(tmp_path)
+    entry = tmp_path / "node_modules" / "corepack" / "dist" / "corepack.js"  # never created
+    [(status, detail)] = _verify_one(env, [str(node), str(entry), "yarn", "lint"], {"lint": "eslint ."})
+    assert status == "FAIL" and "corepack entry point not found" in detail
+
+
+def test_corepack_yarn_with_missing_node_fails(env, tmp_path):
+    entry = _corepack_entry(tmp_path)
+    missing_node = tmp_path / "nonexistent" / ("node.exe" if sys.platform == "win32" else "node")
+    [(status, detail)] = _verify_one(env, [str(missing_node), str(entry), "yarn", "lint"], {"lint": "eslint ."})
+    assert status == "FAIL" and detail.startswith("executable")
+
+
+def test_arbitrary_node_script_is_not_treated_as_corepack_yarn(env, tmp_path):
+    node = _fake_node(tmp_path)
+    other = tmp_path / "tools" / "other.js"
+    other.parent.mkdir()
+    other.write_text("")
+    # Looks like Yarn to a naive matcher, and package.json even has the script: it must still not be recognised.
+    [(status, detail)] = _verify_one(env, [str(node), str(other), "yarn", "lint"], {"lint": "eslint ."})
+    assert status == "OK" and detail == "executable found"
+    assert diagnostics._script_of([str(node), str(other), "yarn", "lint"]) is None
+    # Same for a script merely renamed corepack.js outside the corepack/dist layout.
+    fake = tmp_path / "corepack.js"
+    fake.write_text("")
+    assert diagnostics._corepack_yarn([str(node), str(fake), "yarn", "lint"]) is None
+
+
+@pytest.mark.parametrize("argv", [
+    ["node.exe", "node_modules/corepack/dist/corepack.js", "yarn", "lint"],                      # relative entry point
+    ["node.exe", "C:\\n\\node_modules\\corepack\\dist\\corepack.js", "pnpm", "lint"],          # not yarn
+    ["node.exe", "C:\\n\\node_modules\\corepack\\dist\\corepack.js", "lint"],                 # no "yarn" token
+    ["node.exe", "C:\\n\\node_modules\\corepack\\dist\\corepack.js", "yarn"],                 # nothing to run
+    ["node.exe", "C:\\n\\node_modules\\corepack\\dist\\other.js", "yarn", "lint"],            # wrong file name
+    ["node.exe", "C:\\n\\node_modules\\corepack\\lib\\corepack.js", "yarn", "lint"],          # wrong layout
+    ["python.exe", "C:\\n\\node_modules\\corepack\\dist\\corepack.js", "yarn", "lint"],       # not node
+])
+def test_corepack_yarn_shape_rejects_deviations(argv):
+    assert diagnostics._corepack_yarn(argv) is None
+
+
+@pytest.mark.parametrize("argv", [
+    ["node.exe", "C:\\nodejs\\node_modules\\corepack\\dist\\corepack.js", "yarn", "lint"],
+    ["node", "/opt/node/lib/node_modules/corepack/dist/corepack.js", "yarn", "lint"],
+])
+def test_corepack_yarn_shape_accepts_windows_and_posix_absolute_paths(argv):
+    assert diagnostics._corepack_yarn(argv) == ["yarn", "lint"]
+    assert diagnostics._script_of(argv) == "lint"
+
+
+def test_direct_package_managers_still_recognised():
+    assert diagnostics._script_of(["yarn", "lint"]) == "lint"
+    assert diagnostics._script_of(["yarn.cmd", "run", "lint"]) == "lint"
+    assert diagnostics._script_of(["npm", "run", "lint:check"]) == "lint:check"
+    assert diagnostics._script_of(["pnpm", "build"]) == "build"
+    assert diagnostics._script_of(["bun", "run", "dev"]) == "dev"
+    assert diagnostics._script_of(["yarn", "test"]) == "test"
+    assert diagnostics._script_of(["npm", "install"]) is None
+    assert diagnostics._script_of([sys.executable, "-c", "pass"]) is None
+
+
+# ---- run_command with an absolute executable path --------------------------------------------
+def test_run_command_accepts_absolute_executable_and_passes_args_literally(tmp_path):
+    script = tmp_path / "echo_args.py"
+    script.write_text("import sys\nprint(repr(sys.argv[1:]))\n")
+    nasty = "yarn; echo pwned && whoami"
+    spec = CommandSpec("abs", [sys.executable, str(script), nasty])
+    repo = RepoConfig("r", "", True, "me/r", "o/r", commands={"abs": spec})
+    res = run_command(repo, tmp_path, "abs")
+    assert res.ok and res.output_tail.strip() == repr([nasty])  # one literal argument: no shell involved
