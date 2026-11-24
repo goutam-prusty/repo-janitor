@@ -199,6 +199,11 @@ class RoutedLLMClient:
             self.pstate.mark_exhausted(spec.id, "hard_quota")
             raise ProviderUnavailable(f"provider '{spec.id}' reported a hard quota / billing / daily limit; "
                                       f"not falling back to another provider")
+        if not rl.temporary:
+            # Fail closed: the 429 was not clearly identified as a retryable rate limit. No fallback, no cooldown (a
+            # cooldown would make later requests skip this provider and move on, which is a fallback by another name).
+            raise ProviderUnavailable(f"provider '{spec.id}' returned an unclassified rate-limit / quota response; "
+                                      f"treating it as non-temporary and not falling back")
         cooldown = rl.retry_after if rl.retry_after else self.fb["rate_limit_cooldown_seconds"]
         self.pstate.mark_cooldown(spec.id, cooldown)
         if not self.fb["on_temporary_rate_limit"]:

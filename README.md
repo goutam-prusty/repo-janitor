@@ -54,9 +54,9 @@ Both features are **disabled by default**; the single-provider `llm:` settings k
 
 **Fallback policy** (`llm.routing`). The next provider in `routing.order` is tried only for:
 * retryable service errors: HTTP 5xx, timeouts, connection failures (`on_service_unavailable`);
-* a *temporary* rate limit, meaning a 429 that does not look like a billing, paid-quota or daily-quota stop (`on_temporary_rate_limit`). The provider is put on a persisted cooldown (no sleeping, no retry of that 429).
+* a *temporary* rate limit (`on_temporary_rate_limit`): a 429 whose response **explicitly** identifies a retryable rate limit (for example "rate limit", "too many requests", "retry in ...", or a sane `Retry-After`) and contains no billing, payment, credit, insufficient-quota, paid-quota or daily-quota wording. The provider is put on a persisted cooldown (no sleeping, no retry of that 429). A 429 that cannot be confidently identified this way is treated as non-temporary: no fallback.
 
-It never falls back for HTTP 401/403, billing / paid / daily-quota exhaustion, an invalid model or malformed request, a secret-scan or prompt-size failure, an invalid response, or any global budget limit. If the preferred provider hit a hard quota today, requests stop rather than silently moving to another provider; a quota stop on one provider does not disable the others (for example the reviewer's). Misclassification errs towards *not* falling back.
+It never falls back for HTTP 401/403, billing / paid / daily-quota exhaustion, an invalid model or malformed request, a secret-scan or prompt-size failure, an invalid response, or any global budget limit. If the preferred provider hit a hard quota today, requests stop rather than silently moving to another provider; a quota stop on one provider does not disable the others (for example the reviewer's). Classification fails closed: ambiguous or mixed-signal 429s never fall back.
 
 **Budgets.** There is one daily and one per-run budget for everything: every network attempt counts (retries, fallbacks, generation, review), failed attempts included, and a global limit stops all providers immediately. `attempts_per_provider` (1-5) and `max_total_attempts` (1-20) bound each request; retry pauses are capped at 10 s.
 

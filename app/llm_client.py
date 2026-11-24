@@ -74,30 +74,58 @@ class UsageTracker:
         return {**self._today(), "daily_budget": self.daily_budget, "run_budget": self.run_budget}
 
 
-# Heuristics for "this 429 is not a temporary rate limit". Used only by the router, which must never fall back on a
-# billing, paid-quota or daily-quota stop. The single-provider client keeps its original `hard` semantics unchanged.
-_GEMINI_NON_TEMPORARY = ("per day", "perday", "daily", "limit: 0")     # NB: "billing" appears in every Gemini 429 text
-_COMPAT_NON_TEMPORARY = ("per day", "perday", "per-day", "daily", "insufficient_quota", "exceeded your current quota",
-                         "billing", "payment", "credit")
-_COMPAT_NON_TEMPORARY_WORDS = re.compile(r"\b(?:tpd|rpd)\b")
+# 429 classification used by the router. FAIL CLOSED: a 429 is a *temporary* rate limit only when the response carries an
+# explicit retryable signal AND no billing / payment / credit / paid-quota / daily-quota signal. Anything else is either a
+# hard stop (explicit non-temporary signal) or ambiguous; neither ever triggers fallback. The single-provider client keeps
+# its original `hard` semantics unchanged.
+_NON_TEMPORARY_MARKERS = (
+    "billing", "payment", "credit", "insufficient", "paid", "subscription", "balance", "exceeded your current quota",
+    "per day", "perday", "per-day", "daily", "limit: 0", "free_tier_requests, limit: 0",
+)
+_NON_TEMPORARY_WORDS = re.compile(r"\b(?:tpd|rpd|plan|upgrade|quota_exceeded_daily)\b")
+_TEMPORARY_MARKERS = (
+    "rate limit", "rate_limit", "ratelimit", "too many requests", "retry in", "retrydelay", "retry after",
+    "try again", "please retry", "per minute", "perminute", "per-minute", "requests per second",
+)
 _MAX_TEMPORARY_RETRY_AFTER = 3600      # a provider asking us to wait longer than an hour is not a temporary limit
 
 
-def _non_temporary(text: str, markers: tuple[str, ...]) -> bool:
+def _has_non_temporary_signal(text: str) -> bool:
     low = text.lower()
-    return any(m in low for m in markers)
+    return any(m in low for m in _NON_TEMPORARY_MARKERS) or bool(_NON_TEMPORARY_WORDS.search(low))
+
+
+def _has_temporary_signal(text: str) -> bool:
+    low = text.lower()
+    return any(m in low for m in _TEMPORARY_MARKERS)
+
+
+def classify_429(text: str, status: int | None, retry_after: float | None = None) -> tuple[bool, bool]:
+    """Return (non_temporary, temporary). At most one is True; both False means ambiguous (treated as no-fallback).
+
+    non_temporary: explicit billing / payment / credit / paid-quota / daily-quota indicator, or a Retry-After beyond an hour.
+    temporary:     status 429, an explicit retryable indicator (message text or a sane Retry-After header), no
+                   non-temporary indicator anywhere in the same response.
+    """
+    if _has_non_temporary_signal(text) or (retry_after is not None and retry_after > _MAX_TEMPORARY_RETRY_AFTER):
+        return True, False
+    retryable = _has_temporary_signal(text) or (retry_after is not None and 0 < retry_after <= _MAX_TEMPORARY_RETRY_AFTER)
+    return False, bool(status == 429 and retryable)
 
 
 class _RateLimited(Exception):
     """HTTP 429 / quota signal. Carries no response content.
 
-    `hard` is the original single-provider flag (stop for the day immediately). `non_temporary` is the stricter,
-    router-only signal that this is a billing / paid / daily quota stop. `status` is the HTTP status when known.
+    `hard` is the original single-provider flag (stop for the day immediately). `non_temporary` is the router-only
+    signal that this is a billing / payment / credit / paid or daily quota stop. `temporary` is the router-only
+    POSITIVE signal that the response clearly identified a retryable rate limit; it defaults to False, so an
+    unclassified or ambiguous 429 never permits fallback. `status` is the HTTP status when known.
     """
 
     def __init__(self, retry_after: float | None, hard: bool = False, non_temporary: bool = False,
-                 status: int | None = None):
+                 status: int | None = None, temporary: bool = False):
         self.retry_after, self.hard, self.non_temporary, self.status = retry_after, hard, non_temporary, status
+        self.temporary = temporary
 
 
 class _ServerError(ConnectionError):
@@ -192,9 +220,9 @@ class LLMClient:
             status = getattr(e, "code", None) or getattr(e, "status_code", None)
             msg = str(e).lower()
             if status == 429 or "resource_exhausted" in msg or "quota" in msg:
-                raise _RateLimited(None, hard="daily" in msg or "per day" in msg,
-                                   non_temporary=_non_temporary(msg, _GEMINI_NON_TEMPORARY),
-                                   status=status if isinstance(status, int) else None) from None
+                non_temp, temp = classify_429(msg, status if isinstance(status, int) else None)
+                raise _RateLimited(None, hard="daily" in msg or "per day" in msg, non_temporary=non_temp,
+                                   temporary=temp, status=status if isinstance(status, int) else None) from None
             if status in (500, 502, 503, 504):
                 raise _ServerError(status) from None
             raise JanitorError(f"Gemini request failed ({status or type(e).__name__})") from None
@@ -221,9 +249,8 @@ class LLMClient:
                     body = e.read(2048).decode("utf-8", "replace")
                 except Exception:
                     body = ""
-                non_temp = (_non_temporary(body, _COMPAT_NON_TEMPORARY) or bool(_COMPAT_NON_TEMPORARY_WORDS.search(body.lower()))
-                            or (retry_after is not None and retry_after > _MAX_TEMPORARY_RETRY_AFTER))
-                raise _RateLimited(retry_after, non_temporary=non_temp, status=429) from None
+                non_temp, temp = classify_429(body, 429, retry_after)
+                raise _RateLimited(retry_after, non_temporary=non_temp, temporary=temp, status=429) from None
             if e.code >= 500:
                 raise ConnectionError(str(e.code)) from None
             raise JanitorError(f"LLM HTTP error {e.code}") from None

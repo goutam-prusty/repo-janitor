@@ -30,7 +30,7 @@ Repo Janitor edits repositories on your machine and pushes to your GitHub forks 
 * Git itself uses your credentials (credential manager / ssh agent) for pushes. Limit that token to the five forks with Contents read/write only.
 * The secret scanner is pattern based; it cannot catch every secret.
 * Free LLM tiers may retain prompts (see README). With routing or a reviewer enabled, the same prompt content may go to more than one vendor: enable only providers whose terms you accept. Free eligibility of a specific model on your account must be verified by you; Repo Janitor never assumes it.
-* Classifying a 429 as "temporary" or "hard quota" relies on provider response text and headers, which vary and can change. The classifier errs towards not falling back, but verify it against the providers you enable.
+* Classifying a 429 as "temporary" or "hard quota" relies on provider response text and headers, which vary and can change. The classifier fails closed: a 429 is temporary only with an explicit retryable signal and no billing/payment/credit/quota signal; ambiguous or mixed responses never fall back. Verify it against the providers you enable.
 * `github.verify_fork_via_api` is optional and read-only.
 
 ## Reporting

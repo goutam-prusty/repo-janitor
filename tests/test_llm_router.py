@@ -130,7 +130,7 @@ def test_transient_error_then_success_stays_on_the_same_provider(env, world):
 
 
 def test_fallback_on_temporary_rate_limit_without_sleeping_and_with_cooldown_persisted(env, world):
-    world.script["model-a"] = [_RateLimited(None, status=429)]
+    world.script["model-a"] = [_RateLimited(None, status=429, temporary=True)]
     router, tracker = make(env)
     res = router.complete("s", "p")
     assert res.provider_id == "prov_b"
@@ -146,13 +146,13 @@ def test_fallback_on_temporary_rate_limit_without_sleeping_and_with_cooldown_per
 
 
 def test_retry_after_header_sets_the_cooldown_within_bounds(env, world):
-    world.script["model-a"] = [_RateLimited(30.0, status=429)]
+    world.script["model-a"] = [_RateLimited(30.0, status=429, temporary=True)]
     make(env)[0].complete("s", "p")
     assert 25 < ProviderStateStore(env.state).cooldown_remaining("prov_a") <= 30
 
 
 def test_cooldown_state_never_contains_credentials_or_endpoints(env, world):
-    world.script["model-a"] = [_RateLimited(None, status=429)]
+    world.script["model-a"] = [_RateLimited(None, status=429, temporary=True)]
     make(env)[0].complete("s", "p")
     blob = json.dumps(env.state.load())
     assert "prov_a" in blob and "provider_state" in blob
@@ -166,7 +166,7 @@ def test_fallback_flags_can_be_turned_off(env, world):
         router.complete("s", "p")
     assert "model-b" not in world.models()
     world.calls.clear()
-    world.script["model-a"] = [_RateLimited(None, status=429)]
+    world.script["model-a"] = [_RateLimited(None, status=429, temporary=True)]
     router2, _ = make(env, fb={"on_temporary_rate_limit": False})
     with pytest.raises(ProviderUnavailable, match="fallback is disabled"):
         router2.complete("s", "p")
@@ -387,6 +387,16 @@ def http(env, monkeypatch):
     (lambda: _http_error(429, "Rate limit reached for requests per day (RPD)"), False),
     (lambda: _http_error(429, "tokens per day (TPD) limit reached"), False),
     (lambda: _http_error(429, "slow down", {"Retry-After": "86400"}), False),
+    (lambda: _http_error(429, ""), False),                                                  # ambiguous: empty body
+    (lambda: _http_error(429, "{}"), False),
+    (lambda: _http_error(429, "Too many things happened"), False),
+    (lambda: _http_error(429, '{"error":{"message":"quota exceeded"}}'), False),            # bare quota wording
+    (lambda: _http_error(429, "request rejected", {"Retry-After": "not-a-number"}), False),
+    (lambda: _http_error(429, "rate limit reached; payment method required"), False),        # mixed signals: fail closed
+    (lambda: _http_error(429, "credit balance too low, rate limit"), False),
+    (lambda: _http_error(429, "limit reached, upgrade your plan", {"Retry-After": "5"}), False),
+    (lambda: _http_error(429, "request rejected", {"Retry-After": "5"}), True),              # explicit retryable header
+    (lambda: _http_error(429, "Too Many Requests"), True),
     (lambda: _http_error(401, " ".join(LEAKS)), False),
     (lambda: _http_error(403, " ".join(LEAKS)), False),
     (lambda: _http_error(402, "payment required"), False),
@@ -467,8 +477,24 @@ def _gem_ok():
     (_SdkError(429, "RESOURCE_EXHAUSTED: rate limit, please retry"), True),
     (_SdkError(429, "RESOURCE_EXHAUSTED: quota exceeded for metric ... limit per day"), False),
     (_SdkError(429, "RESOURCE_EXHAUSTED: Quota exceeded ... limit: 0, model: x"), False),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: Quota exceeded for metric ... Please retry in 20s"), True),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: Too Many Requests"), True),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details"), False),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: billing account is not active"), False),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: payment required to continue"), False),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: your credit balance is too low"), False),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: insufficient quota"), False),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: paid tier quota exhausted"), False),
+    (_SdkError(429, "RESOURCE_EXHAUSTED: rate limit hit, retry in 5s, check billing details"), False),   # mixed: fail closed
+    (_SdkError(429, "RESOURCE_EXHAUSTED"), False),                                                     # ambiguous
+    (_SdkError(429, "RESOURCE_EXHAUSTED: quota exceeded"), False),
+    (_SdkError(429, "something went wrong " + " ".join(LEAKS)), False),
+    (_SdkError(429, ""), False),
+    (_SdkError(None, "RESOURCE_EXHAUSTED: rate limit, please retry"), False),                          # no 429 status: closed
     (_SdkError(401, "API key not valid " + " ".join(LEAKS)), False),
+    (_SdkError(402, "payment required " + " ".join(LEAKS)), False),
     (_SdkError(403, "PERMISSION_DENIED: quota project billing " + " ".join(LEAKS)), False),
+    (_SdkError(403, "RESOURCE_EXHAUSTED: rate limit, please retry"), False),
     (_SdkError(400, "FAILED_PRECONDITION: billing is not enabled " + " ".join(LEAKS)), False),
     (_SdkError(400, "INVALID_ARGUMENT: model not found"), False),
     (_SdkError(404, "models/x is not found"), False),
@@ -513,3 +539,99 @@ def test_single_provider_client_now_counts_a_failed_http_error_attempt(env, monk
     with pytest.raises(JanitorError, match="401") as ei:
         client.complete("s", "p")
     assert tracker.summary()["requests"] == 1 and not any(leak in str(ei.value) for leak in LEAKS)
+
+
+# ---- fail-closed 429 classification: regression tests -------------------------------------------------------------
+from app.llm_client import classify_429  # noqa: E402
+
+
+@pytest.mark.parametrize("text", [
+    "You exceeded your current quota, please check your plan and billing details",
+    "billing account is not active", "Billing is not enabled", "payment required", "Payment method declined",
+    "credit balance is too low", "out of credits", "insufficient_quota", "Insufficient quota", "paid tier required",
+    "subscription expired", "account balance exhausted", "limit per day", "requests per day (RPD)", "daily limit",
+    "limit: 0, model: x", "tokens per day (TPD)", "upgrade your plan",
+    "rate limit reached, retry in 5s, but check billing details",            # retryable wording + billing wording
+])
+def test_billing_payment_credit_quota_indicators_are_explicitly_non_temporary(text):
+    assert classify_429(text, 429) == (True, False)
+    assert classify_429(text.upper(), 429) == (True, False)
+    assert classify_429(text, 429, retry_after=5.0) == (True, False)          # a Retry-After header cannot override it
+
+
+@pytest.mark.parametrize("text,retry_after", [
+    ("rate limit exceeded", None), ("Too Many Requests", None), ("Please retry in 20s", None),
+    ("Quota exceeded for metric ... per minute", None), ("try again later", None), ("", 5.0), ("slow down", 30.0),
+])
+def test_clearly_retryable_responses_stay_temporary(text, retry_after):
+    assert classify_429(text, 429, retry_after) == (False, True)
+
+
+@pytest.mark.parametrize("text,status,retry_after", [
+    ("", 429, None), ("{}", 429, None), ("quota exceeded", 429, None), ("RESOURCE_EXHAUSTED", 429, None),
+    ("something went wrong", 429, None), ("rate limit, please retry", None, None), ("rate limit, please retry", 500, None),
+    ("", 429, 0.0), ("", 429, -1.0), ("request rejected", 429, 0.0),
+])
+def test_ambiguous_responses_are_neither_temporary_nor_explicitly_hard(text, status, retry_after):
+    assert classify_429(text, status, retry_after) == (False, False)
+
+
+def test_an_unclassified_rate_limit_object_never_falls_back_and_leaves_no_provider_state(env, world):
+    world.script["model-a"] = [_RateLimited(None, status=429)]                 # no explicit temporary signal
+    router, tracker = make(env)
+    with pytest.raises(ProviderUnavailable, match="unclassified"):
+        router.complete("s", "p")
+    assert world.models() == ["model-a"] and tracker.summary()["requests"] == 1
+    store = ProviderStateStore(env.state)
+    assert not store.is_exhausted("prov_a") and store.cooldown_remaining("prov_a") == 0     # no state, no hidden fallback
+    assert not env.state.load().get("usage", {}).get("quota_exhausted")
+    world.calls.clear()
+    with pytest.raises(ProviderUnavailable, match="unclassified"):             # next request retries the SAME provider
+        make(env)[0].complete("s", "p")
+    assert world.models() == ["model-a"]
+
+
+def test_explicit_temporary_signal_still_falls_back_and_bypasses_nothing(env, world):
+    world.script["model-a"] = [_RateLimited(None, status=429, temporary=True)]
+    res = make(env)[0].complete("s", "p")
+    assert res.provider_id == "prov_b" and world.models() == ["model-a", "model-b"]
+
+
+def test_a_temporary_flag_cannot_override_a_hard_or_non_temporary_signal(env, world):
+    for rl in (_RateLimited(None, hard=True, status=429, temporary=True),
+               _RateLimited(None, non_temporary=True, status=429, temporary=True)):
+        world.calls.clear()
+        world.script["model-a"] = [rl]
+        with pytest.raises(ProviderUnavailable, match="not falling back"):
+            make(env)[0].complete("s", "p")
+        assert world.models() == ["model-a"]
+        st = env.state.load()
+        st.pop("provider_state", None)
+        env.state.save(st)
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_auth_and_billing_statuses_never_fall_back_even_when_worded_as_temporary(env, world, status):
+    world.script["model-a"] = [_RateLimited(None, status=status, temporary=True)]
+    with pytest.raises(JanitorError):
+        make(env)[0].complete("s", "p")
+    assert world.models() == ["model-a"]
+
+
+def test_global_budget_exhaustion_never_triggers_fallback_for_any_error_kind(env, world):
+    for err in (_ServerError(503), _RateLimited(None, status=429, temporary=True)):
+        world.calls.clear()
+        world.script["model-a"] = [err]
+        router, tracker = make(env, daily=100, run=1)
+        try:
+            router.complete("s", "p")                                    # consumes the single per-run request
+        except JanitorError:
+            pass
+        n = len(world.calls)
+        with pytest.raises(BudgetExceeded, match="per-run") as ei:
+            router.complete("s", "p")
+        assert type(ei.value) is BudgetExceeded and len(world.calls) == n    # no further attempt on ANY provider
+        st = env.state.load()
+        st.pop("provider_state", None)
+        st["usage"] = {}
+        env.state.save(st)

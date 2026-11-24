@@ -93,7 +93,7 @@ def test_missing_key_for_the_independent_provider_skips_with_a_reason(env, world
 
 
 def test_first_independent_candidate_that_is_cooling_down_is_skipped_for_the_next(env, world):
-    world.script["model-rev"] = [_RateLimited(None, status=429)]
+    world.script["model-rev"] = [_RateLimited(None, status=429, temporary=True)]
     out = review(make_reviewer(env, ("rev", "other"))[0])
     assert out.status == "reviewed" and out.provider_id == "other"
     assert "model-gen" not in [c[0] for c in world.calls]
@@ -285,3 +285,10 @@ def test_end_to_end_generator_family_flows_to_the_reviewer(env, world):
     assert rec["llm"]["provider_id"] == "rev" and rec["review"]["provider_id"] == "other"
     assert [c[0] for c in world.calls] == ["model-rev", "model-other"]    # reviewer was never the generator's endpoint
     assert tracker.summary()["requests"] == 2
+
+
+def test_unclassified_reviewer_429_skips_the_review_instead_of_trying_another_provider(env, world):
+    world.script["model-rev"] = [_RateLimited(None, status=429)]
+    out = review(make_reviewer(env, ("rev", "other"))[0])
+    assert out.status == "skipped" and "unclassified" in out.reason
+    assert [c[0] for c in world.calls] == ["model-rev"]
